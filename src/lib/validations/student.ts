@@ -34,7 +34,7 @@ export const getStudentsQuerySchema = z.object({
   sortBy: z.enum(['name', 'rollNumber', 'createdAt']).default('rollNumber'),
   sortOrder: z.enum(['asc', 'desc']).default('asc'),
   search: z.string().optional(),
-  standard: z.string().optional(),
+  standard: z.coerce.number().int().optional(),
   year: z.coerce.number().int().optional(),
   isActive: z.coerce.boolean().optional(),
 });

@@ -93,7 +93,6 @@ const TransactionSchema = new Schema<ITransaction>(
     rollNumber: {
       type: Number,
       required: true,               // ← snapshot of student's rollNo at txn time
-      trim: true,
     },
     items: {
       type: [TransactionItemSchema],

@@ -115,8 +115,8 @@ export interface CustomTooltipProps {
 export interface LowBalanceStudent {
   id: string;
   name: string;
-  rollNumber: string;
-  standard: string;
+  rollNumber: number;
+  standard: number;
   balance: number;
   mobileNo?: string;
 }
@@ -125,8 +125,8 @@ export interface LowBalanceStudent {
 export interface HighestPurchasedStudent {
   id: string;
   name: string;
-  rollNumber: string;
-  standard: string;
+  rollNumber: number;
+  standard: number;
   totalPurchase: number;
   transactionCount: number;
 }

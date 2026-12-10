@@ -38,19 +38,21 @@ const getStudentsWithoutIdHandler = async (req: Request) => {
   // ← removed the { id: null/empty } filter — return all active students
   const students = await Student.find({ isActive: true })
     .select('_id rollNumber name standard year id')  // ← add `id` to select
-    .collation({ locale: "en", numericOrdering: true }).sort({ rollNumber: 1 })
+    .sort({ rollNumber: 1 })
     .lean();
 
   return successResponse(students);
 };
 
 // POST — bulk assign ids
-// Body: [{ studentMongoId: string, id: string }, ...]
+// Body: [{ studentMongoId: string, id: number }, ...]
 const bulkAssignIdSchema = z.object({
   assignments: z.array(
     z.object({
       studentMongoId: z.string().min(1),
-      id: z.string().trim().regex(/^\d+$/, 'ID must be numbers only').min(1),
+      id: z.number()
+        .refine((n) => Number.isInteger(n), { error: "ID must be an integer" })
+        .refine((n) => n > 0, { error: "ID must be greater than 0" }),
     })
   ).min(1).max(500),
 });

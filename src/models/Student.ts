@@ -18,12 +18,10 @@ const StudentSchema = new Schema<IStudent>(
     id: {
       type: Number,
       required: true,
-      trim: true,
     },
     rollNumber: {
       type: Number,
       required: true,
-      trim: true,
     },
     name: {
       type: String,
@@ -37,7 +35,6 @@ const StudentSchema = new Schema<IStudent>(
     standard: {
       type: Number,
       required: true,
-      trim: true,
     },
     year: {
       type: String,

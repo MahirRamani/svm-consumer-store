@@ -61,10 +61,10 @@ interface SortState<K extends string> {
 // Backend API: GET /api/reports/student-expense?fromDate=YYYY-MM-DD&toDate=YYYY-MM-DD
 // Returns StudentExpenseResponse (shape defined below)
 interface StudentExpenseRow {
-  studentId: string;         // IStudent._id
-  rollNumber: string;        // IStudent.rollNumber
+  _id: string;               // IStudent._id — unique across years, used as row key
+  rollNumber: number;        // IStudent.rollNumber
   name: string;              // IStudent.name
-  standard: string;          // IStudent.standard
+  standard: number;          // IStudent.standard
   currentBalance: number;    // IStudent.balance (live)
   // Computed from ITransaction in [fromDate, toDate]:
   // topupInPeriod  = sum(totalAmount where type === "Topup")
@@ -541,8 +541,8 @@ export default function InventoryReportDashboard() {
         const q = searchQuery.toLowerCase();
         return (
           r.name.toLowerCase().includes(q) ||
-          r.rollNumber.toLowerCase().includes(q) ||
-          r.standard.toLowerCase().includes(q)
+          String(r.rollNumber).includes(q) ||
+          String(r.standard).includes(q)
         );
       })
       : rows;
@@ -551,13 +551,13 @@ export default function InventoryReportDashboard() {
       let cmp = 0;
       switch (studentSort.key) {
         case "rollNumber":
-          cmp = a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true });
+          cmp = a.rollNumber - b.rollNumber;
           break;
         case "name":
           cmp = a.name.localeCompare(b.name);
           break;
         case "standard":
-          cmp = a.standard.localeCompare(b.standard, undefined, { numeric: true });
+          cmp = a.standard - b.standard;
           break;
         case "openingBalance":
           cmp = a.openingBalance - b.openingBalance;
@@ -1172,7 +1172,7 @@ export default function InventoryReportDashboard() {
                   ) : (
                     sortedStudents.map((row) => (
                       //FIXME - Fix this
-                      <tr key={row.studentId ?? `student-row-${row.rollNumber}`} className="hover:bg-gray-50 transition-colors">
+                      <tr key={row._id} className="hover:bg-gray-50 transition-colors">
                         {/* Roll No */}
                         <td className="px-6 py-3.5 font-mono text-sm text-gray-700 font-semibold">
                           {row.rollNumber}

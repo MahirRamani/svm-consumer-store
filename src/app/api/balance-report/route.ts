@@ -23,9 +23,9 @@ interface PopulatedTransaction {
   studentId: {
     _id: mongoose.Types.ObjectId;
     name: string;
-    rollNumber: string;
-    standard: string;
-    year: number;
+    rollNumber: number;
+    standard: number;
+    year: string;
   } | null;
   type: "Purchase" | "Topup" | "Deduction";
   totalAmount: number;
@@ -42,9 +42,9 @@ interface ReportRow {
   Date: string;
   Time: string;
   "Student Name": string;
-  "Roll Number": string;
-  Standard: string;
-  Year: number;
+  "Roll Number": number | string;
+  Standard: number | string;
+  Year: string;
   "Transaction Type": string;
   "Amount (₹)": number;
   Reason: string;
@@ -154,9 +154,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           minute: "2-digit",
         }),
         "Student Name": transaction.studentId?.name || "Unknown Student",
-        "Roll Number": transaction.studentId?.rollNumber || "N/A",
-        "Standard": transaction.studentId?.standard || "N/A",
-        "Year": transaction.studentId?.year || 0,
+        "Roll Number": transaction.studentId?.rollNumber ?? "N/A",
+        "Standard": transaction.studentId?.standard ?? "N/A",
+        "Year": transaction.studentId?.year ?? "N/A",
         "Transaction Type": transaction.type,
         "Amount (₹)": transaction.totalAmount,
         "Reason": transaction.reason || (transaction.type === "Purchase" ? "Store Purchase" : "-"),

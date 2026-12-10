@@ -10,10 +10,11 @@ import { ConsumerYearConfig } from '@/models';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-// const idParamsSchema = z.object({ id: objectIdSchema });
-const idParamsSchema = z.object({
-  id: z.string().min(1, 'Roll number is required'),
+// GET looks up by rollNumber (a Number); PATCH/DELETE use the Mongo _id
+const rollNumberParamsSchema = z.object({
+  id: z.coerce.number().int('Roll number must be a number'),
 });
+const idParamsSchema = z.object({ id: objectIdSchema });
 
 interface ConsumerYearConfigLean {
   consumerYear: string;
@@ -30,7 +31,7 @@ const getStudentHandler = async (
 ) => {
   await connectDB();
 
-  const { id } = validateParams(await routeContext!.params, idParamsSchema);
+  const { id } = validateParams(await routeContext!.params, rollNumberParamsSchema);
 
   const consumerYearConfig = await ConsumerYearConfig.findOne({ isActive: true })
     .select('consumerYear isActive')

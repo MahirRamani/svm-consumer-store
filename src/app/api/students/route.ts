@@ -32,9 +32,14 @@ const getStudentsHandler = async (req: Request) => {
     filter.isActive = isActive;
   }
   if (search) {
+    const trimmedSearch = search.trim();
+    const searchAsInt = Number(trimmedSearch);
+    // rollNumber / id are Numbers — $regex can't be used on them, match exactly instead
     filter.$or = [
-      { name: { $regex: search, $options: 'i' } },
-      { rollNumber: { $regex: search, $options: 'i' } },
+      { name: { $regex: trimmedSearch, $options: 'i' } },
+      ...(Number.isInteger(searchAsInt) && trimmedSearch !== ''
+        ? [{ rollNumber: searchAsInt }, { id: searchAsInt }]
+        : []),
     ];
   }
 

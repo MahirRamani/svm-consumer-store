@@ -56,8 +56,8 @@ interface HighestPurchasedAggregateResult {
   transactionCount: number;
   student: {
     name: string;
-    rollNumber: string;
-    standard: string;
+    rollNumber: number;
+    standard: number;
   };
 }
 
@@ -226,8 +226,8 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
   const lowBalanceStudentsRaw = await Student.aggregate<{
     _id: unknown;
     name: string;
-    rollNumber: string;
-    standard: string;
+    rollNumber: number;
+    standard: number;
     balance: number;
     mobileNo?: string;
   }>([

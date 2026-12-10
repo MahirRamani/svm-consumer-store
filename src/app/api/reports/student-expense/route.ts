@@ -21,10 +21,9 @@ import mongoose from 'mongoose';
 
 interface StudentLean {
   _id: mongoose.Types.ObjectId;
-  id?: string;
-  rollNumber: string;
+  rollNumber: number;
   name: string;
-  standard: string;
+  standard: number;
   balance: number;
 }
 
@@ -49,7 +48,7 @@ export async function GET(req: NextRequest) {
 
     // ── 1. Fetch all active students ──────────────────────────────────────
     const students = await Student.find({ isActive: true })
-      .select("_id id rollNumber name standard balance")
+      .select("_id rollNumber name standard balance")
       .lean<StudentLean[]>();
 
     if (students.length === 0) {
@@ -183,7 +182,7 @@ export async function GET(req: NextRequest) {
       const round = (n: number) => Math.round(n * 100) / 100;
 
       return {
-        studentId: s.id ?? idStr,
+        _id: idStr,
         rollNumber: s.rollNumber,
         name: s.name,
         standard: s.standard,
