@@ -4,6 +4,27 @@ Record of what was changed and why. Newest first. Each entry: what changed, why,
 
 ---
 
+## 2026-12-11 — Step 2: Remove unused transaction route and hook
+
+### Removed
+- `src/app/api/transactions/[id]/route.ts` — an older copy of the `POST /api/transactions` handler (and,
+  until Step 1, the list GET). No frontend code called `POST /api/transactions/:id`.
+- `src/hooks/use-transaction-mutations.ts` — not imported anywhere.
+
+### Why
+- The copy saved balance, stock and the transaction record **without** a MongoDB session, so a failure
+  midway could deduct stock without recording the sale. The live route (`api/transactions/route.ts`) does
+  all writes in one session. Nothing in the copy was missing from the live route.
+- Two copies of the same logic means fixes can land in one and be missed in the other.
+
+### Effects
+- No behavior change. `POST /api/transactions/[id]/revert` is a separate file and is unaffected.
+- The `.next/dev/types` cache still references the deleted route until the next `next dev` / `next build`
+  regenerates it.
+- Both files remain in git history if ever needed.
+
+---
+
 ## 2026-12-10 — Step 1: Fix leftovers from `id` / `rollNumber` / `standard` String → Number
 
 **Background.** Commit `9cae888` changed `Student.id`, `Student.rollNumber`, `Student.standard` (and the
@@ -40,6 +61,7 @@ fields (`students.id/rollNumber/standard`, `transactions.id/rollNumber`). No dat
 - Search by roll number in student list is now exact match (e.g. `12` no longer matches `120`).
 
 ### Follow-ups (discussed, not in this step)
-- `api/transactions/[id]/route.ts` still contains a copy of the transaction **POST**; no frontend calls it.
-- Step 2: student list query bugs (`year`, `isActive`, `includeInactive`), bulk-add `id` required.
-- Step 3: permanent accounts (`PERMANENT_ACCOUNTS`), constants file merge, year rollover.
+- `api/transactions/[id]/route.ts` still contains a copy of the transaction **POST**; no frontend calls it
+  (removed in Step 2).
+- Student list query bugs (`year`, `isActive`, `includeInactive`), bulk-add `id` required.
+- Permanent accounts (`PERMANENT_ACCOUNTS`), constants file merge, year rollover.
