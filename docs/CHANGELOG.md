@@ -9,8 +9,9 @@ Record of what was changed and why. Newest first. Each entry: what changed, why,
 > `.devcontainer/` is **not tracked by git** — this entry is the only record of the change.
 > Backup of the previous setup: `.devcontainer/backup-2026-12-11/` (see its README to roll back).
 
-**Policy.** The container is the sandbox where the app is installed, developed and run (`npm install`,
-`npx shadcn`, `npm run dev/build`), so package install scripts never run on Windows. It may reach only:
+**Policy.** The container is the sandbox for Claude, editing and checks. The allowlist also covers
+installing and running the app in the container (`npm install`, `npx shadcn`, `npm run dev/build`) if we
+move that there later (see `node_modules` decision below). It may reach only:
 
 | Purpose | Allowed | Port |
 |---|---|---|
@@ -31,24 +32,35 @@ Everything else is blocked (GitHub, GitLab, any other site). `git push/pull/fetc
   GitHub IP-list download) left the container **fully open**.
 - SSH (port 22) and DNS were allowed to **any** server; the whole host `/24` was open.
 - Domains were resolved to IPs once at startup, so CDN IP changes broke access.
-- `npm install` on Windows runs package install scripts (the main supply-chain attack route) outside
-  any sandbox; moving install + run into the container contains them.
+- Note: `npm install` on Windows still runs package install scripts outside the sandbox (accepted for
+  now; see `node_modules` decision).
 
 ### Changes
 | File | Change |
 |---|---|
 | `init-firewall.sh` | Rewritten. DROP first (fail closed). `dnsmasq` resolves only the listed domains (others → NXDOMAIN) and adds their current IPs to ipsets (`allowed-domains` for 443, `allowed-mongodb` for 27017). Local MongoDB: `host.docker.internal:27017` (warning, not failure, if unavailable). Only the `dnsmasq` user may query upstream DNS. Removed: GitHub IP ranges + `api.github.com/meta` download, sentry/statsig, port 22, host `/24`, host 5432. Verification: `api.anthropic.com` and `registry.npmjs.org` must work; `example.com` and `github.com` must fail. |
 | `Dockerfile` | Added `dnsmasq-base` and a `dnsmasq` system user. Removed `aggregate` (only used for GitHub ranges). |
-| `devcontainer.json` | `DISABLE_AUTOUPDATER=1` (update Claude Code by rebuilding), `NEXT_TELEMETRY_DISABLED=1`, `forwardPorts: [3001]`. |
+| `devcontainer.json` | `DISABLE_AUTOUPDATER=1` (update Claude Code by rebuilding), `NEXT_TELEMETRY_DISABLED=1`, `forwardPorts: [3001]`, `git.autofetch: false` (container only — background fetch to the blocked GitHub showed repeated "Could not resolve host" errors). |
+
+### Verified after rebuild
+- `dnsmasq` running, resolver `127.0.0.1`. `example.com`, `github.com` → NXDOMAIN.
+- TCP: `api.anthropic.com:443`, `registry.npmjs.org:443` connect; raw IPs (`1.1.1.1:443`, `8.8.8.8:53`,
+  a GitHub IP) → `EHOSTUNREACH`.
+
+### `node_modules` decision
+- **Kept as-is: installed on Windows, on the shared `C:\` folder (9p mount).** It contains only Windows
+  native binaries (`@next/swc-win32-x64-msvc`, `@img/sharp-win32-x64`).
+- Considered and skipped: (a) a Docker volume for `node_modules` (fast, Linux-only copy, ~577 MB extra);
+  (b) one folder with both platforms' binaries — tested in `/tmp`: works via `npm ci` in the container +
+  `npm install --no-save --force` of the Windows packages (survives `npm install`, wiped by `npm ci`).
+- Consequence: `npm run dev/build` run **on Windows**. In the container they fail (no Linux binaries);
+  type check and lint work. If we move the app into the container later, use (a) or (b).
 
 ### Effects
-- Runs in the container: Claude, `npm install`, `npx shadcn add`, `npm run dev/build`, type check, lint,
-  local git. Open the app at `http://localhost:3001` in the Windows browser (port forwarded by VS Code).
-- `node_modules` must be reinstalled once in the container (`npm ci`) — Windows-built native binaries
-  (`@next/swc`, `sharp`) don't run on Linux.
-- Local MongoDB: in `.env.local` use `host.docker.internal` instead of `localhost`.
-- Atlas: the container uses the same public IP as Windows, so the existing Atlas IP access list applies.
-- Runs on Windows: `git push/pull/fetch`, MongoDB Compass.
+- Runs in the container: Claude, editing, type check, lint, local git (commit, diff, log).
+- Runs on Windows: the app (`npm run dev/build`), `npm install`, `git push/pull/fetch`, MongoDB Compass.
+- If the app is later run in the container: local MongoDB needs `host.docker.internal` instead of
+  `localhost` in `.env.local`; Atlas uses the same public IP as Windows.
 - To allow another domain: add it to `ALLOWED_DOMAINS` in `init-firewall.sh` and restart the container.
 - Debug blocked lookups: `/var/log/dnsmasq-claude.log`.
 
