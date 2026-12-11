@@ -4,6 +4,56 @@ Record of what was changed and why. Newest first. Each entry: what changed, why,
 
 ---
 
+## 2026-12-11 — Dev container: locked-down sandbox where the app is developed and run
+
+> `.devcontainer/` is **not tracked by git** — this entry is the only record of the change.
+> Backup of the previous setup: `.devcontainer/backup-2026-12-11/` (see its README to roll back).
+
+**Policy.** The container is the sandbox where the app is installed, developed and run (`npm install`,
+`npx shadcn`, `npm run dev/build`), so package install scripts never run on Windows. It may reach only:
+
+| Purpose | Allowed | Port |
+|---|---|---|
+| Claude | `anthropic.com`, `claude.ai`, `claude.com` | 443 |
+| VS Code extensions + server updates | `marketplace.visualstudio.com`, `gallery.vsassets.io`, `gallerycdn.vsassets.io`, `vscode.blob.core.windows.net`, `update.code.visualstudio.com`, `vscode.download.prss.microsoft.com` | 443 |
+| npm / shadcn | `registry.npmjs.org`, `ui.shadcn.com` | 443 |
+| Google Fonts (`next/font/google` in `layout.tsx`) | `fonts.googleapis.com`, `fonts.gstatic.com` | 443 |
+| Image upload (`api/upload-file`) | `api.cloudinary.com` | 443 |
+| MongoDB Atlas | `*.mongodb.net` | 27017 |
+| Local MongoDB on Windows | `host.docker.internal` | 27017 |
+
+Everything else is blocked (GitHub, GitLab, any other site). `git push/pull/fetch` run on the Windows host.
+
+### Why
+- HTTPS `git push` worked from the container: VS Code forwards the host's git credentials and the
+  firewall allowed GitHub.
+- The old firewall flushed rules first and applied DROP at the end — any failure in between (e.g. the
+  GitHub IP-list download) left the container **fully open**.
+- SSH (port 22) and DNS were allowed to **any** server; the whole host `/24` was open.
+- Domains were resolved to IPs once at startup, so CDN IP changes broke access.
+- `npm install` on Windows runs package install scripts (the main supply-chain attack route) outside
+  any sandbox; moving install + run into the container contains them.
+
+### Changes
+| File | Change |
+|---|---|
+| `init-firewall.sh` | Rewritten. DROP first (fail closed). `dnsmasq` resolves only the listed domains (others → NXDOMAIN) and adds their current IPs to ipsets (`allowed-domains` for 443, `allowed-mongodb` for 27017). Local MongoDB: `host.docker.internal:27017` (warning, not failure, if unavailable). Only the `dnsmasq` user may query upstream DNS. Removed: GitHub IP ranges + `api.github.com/meta` download, sentry/statsig, port 22, host `/24`, host 5432. Verification: `api.anthropic.com` and `registry.npmjs.org` must work; `example.com` and `github.com` must fail. |
+| `Dockerfile` | Added `dnsmasq-base` and a `dnsmasq` system user. Removed `aggregate` (only used for GitHub ranges). |
+| `devcontainer.json` | `DISABLE_AUTOUPDATER=1` (update Claude Code by rebuilding), `NEXT_TELEMETRY_DISABLED=1`, `forwardPorts: [3001]`. |
+
+### Effects
+- Runs in the container: Claude, `npm install`, `npx shadcn add`, `npm run dev/build`, type check, lint,
+  local git. Open the app at `http://localhost:3001` in the Windows browser (port forwarded by VS Code).
+- `node_modules` must be reinstalled once in the container (`npm ci`) — Windows-built native binaries
+  (`@next/swc`, `sharp`) don't run on Linux.
+- Local MongoDB: in `.env.local` use `host.docker.internal` instead of `localhost`.
+- Atlas: the container uses the same public IP as Windows, so the existing Atlas IP access list applies.
+- Runs on Windows: `git push/pull/fetch`, MongoDB Compass.
+- To allow another domain: add it to `ALLOWED_DOMAINS` in `init-firewall.sh` and restart the container.
+- Debug blocked lookups: `/var/log/dnsmasq-claude.log`.
+
+---
+
 ## 2026-12-11 — Step 2: Remove unused transaction route and hook
 
 ### Removed
