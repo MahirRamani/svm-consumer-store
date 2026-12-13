@@ -6,6 +6,7 @@ import { Transaction } from '@/models';
 import { withErrorHandler, successResponse, ApiError } from '@/lib/api/base-handler';
 import { validateBody, validateParams } from '@/lib/api/validation-helpers';
 import { withAuth, type AuthContext } from '@/lib/api/auth-helpers';
+import { isActiveSystemAccount } from '@/lib/config/constants';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -41,7 +42,8 @@ const updateBalanceHandler = async (
   const newBalance = (student.balance || 0) + amount;
 
   // Prevent negative balance for deductions
-  if (newBalance < 0) {
+  // System accounts have unlimited credit, so their balance may be (and stay) negative
+  if (newBalance < 0 && !isActiveSystemAccount(student)) {
     throw new ApiError('Insufficient balance', 400);
   }
 

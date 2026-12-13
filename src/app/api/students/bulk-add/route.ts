@@ -8,6 +8,7 @@ import { withErrorHandler, successResponse, ApiError } from '@/lib/api/base-hand
 import { validateBody } from '@/lib/api/validation-helpers';
 import { withRole, type AuthContext } from '@/lib/api/auth-helpers';
 import { STANDARDS } from '@/lib/config/constants';
+import { assertNoSystemNumbers } from '@/lib/api/system-account-guards';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 
@@ -55,6 +56,9 @@ const bulkAddHandler = async (req: Request, authContext: AuthContext) => {
   }
 
   const { consumerYear } = consumerYearConfig;
+
+  // ── 0. System account roll numbers / IDs can't be given to students ────────
+  assertNoSystemNumbers(students);
 
   // ── 1. Duplicate roll numbers in batch ─────────────────────────────────────
   const rolls = students.map((s) => s.rollNumber);

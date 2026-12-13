@@ -10,9 +10,9 @@ import { Edit, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useUpdateStudent } from '@/hooks/use-student-mutations';
 import z from 'zod';
-import { createStudentSchema, updateStudentSchema } from '@/lib/validations/student';
+import { createStudentSchema, updateStudentSchema, systemAccountUpdateSchema } from '@/lib/validations/student';
 import type { Student, UpdateStudentDto } from '@/types';
-import { STANDARDS, YEARS } from '@/lib/config/constants';
+import { STANDARDS, YEARS, getSystemAccount } from '@/lib/config/constants';
 
 interface EditStudentModalProps {
   open: boolean;
@@ -53,6 +53,10 @@ export default function EditStudentModal({ open, onOpenChange, student }: EditSt
   const [touched, setTouched] = useState<Record<FormField, boolean>>(UNTOUCHED);
 
   const updateMutation = useUpdateStudent();
+
+  // System account (School, Test, …): only name + mobile are editable
+  const systemAccount = student ? getSystemAccount(student) : null;
+  const lockedDisabled = updateMutation.isPending || systemAccount !== null;
 
   // Populate when student changes
   useEffect(() => {
@@ -162,17 +166,21 @@ export default function EditStudentModal({ open, onOpenChange, student }: EditSt
   // }, [formData]);
 
   const validateForm = useCallback((): boolean => {
-    const coerced = {
-      ...formData,
-      id: Number(formData.id),
-      rollNumber: Number(formData.rollNumber),
-      standard: Number(formData.standard),
-    };
-    const result = updateStudentSchema.safeParse(coerced);
+    const result = systemAccount
+      ? systemAccountUpdateSchema.safeParse({
+          name: formData.name,
+          ...(formData.mobileNo.trim() && { mobileNo: formData.mobileNo }),
+        })
+      : updateStudentSchema.safeParse({
+          ...formData,
+          id: Number(formData.id),
+          rollNumber: Number(formData.rollNumber),
+          standard: Number(formData.standard),
+        });
     if (!result.success) { setErrors(zodToFormErrors(result.error)); return false; }
     setErrors({});
     return true;
-  }, [formData]);
+  }, [formData, systemAccount]);
 
   const handleChange = useCallback((field: FormField, value: string) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -193,6 +201,16 @@ export default function EditStudentModal({ open, onOpenChange, student }: EditSt
       toast.error("Please fix the form errors before submitting");
       return;
     }
+    if (systemAccount) {
+      // Locked fields are not sent; the server also rejects any change to them
+      const systemUpdate: UpdateStudentDto = {
+        _id: student._id,
+        name: formData.name.trim(),
+        ...(formData.mobileNo.trim() && { mobileNo: formData.mobileNo.trim() }),
+      };
+      updateMutation.mutate(systemUpdate, { onSuccess: () => onOpenChange(false) });
+      return;
+    }
     const updateData: UpdateStudentDto = {
       // _id:        student._id,
       // name:       formData.name.trim(),
@@ -210,7 +228,7 @@ export default function EditStudentModal({ open, onOpenChange, student }: EditSt
       ...(formData.mobileNo.trim() && { mobileNo: formData.mobileNo.trim() }),
     };
     updateMutation.mutate(updateData, { onSuccess: () => onOpenChange(false) });
-  }, [student, formData, validateForm, updateMutation, onOpenChange]);
+  }, [student, formData, validateForm, updateMutation, onOpenChange, systemAccount]);
 
   const handleClose = useCallback(() => {
     if (!updateMutation.isPending) onOpenChange(false);
@@ -259,6 +277,12 @@ export default function EditStudentModal({ open, onOpenChange, student }: EditSt
 
         <form onSubmit={handleSubmit} className="space-y-4">
 
+          {systemAccount && (
+            <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              System account: <strong>{systemAccount.label}</strong>. Only name and mobile number can be changed.
+            </p>
+          )}
+
           {/* Name */}
           <div className="space-y-2">
             <Label htmlFor="name">Student Name <span className="text-destructive">*</span></Label>
@@ -290,7 +314,7 @@ export default function EditStudentModal({ open, onOpenChange, student }: EditSt
                 }
                 onBlur={() => handleBlur("rollNumber")}
                 placeholder="Enter roll number"
-                disabled={updateMutation.isPending}
+                disabled={lockedDisabled}
                 className={errors.rollNumber && touched.rollNumber ? "border-destructive" : ""}
               />
               {errors.rollNumber && touched.rollNumber && <p className="text-sm text-destructive">{errors.rollNumber}</p>}
@@ -310,7 +334,7 @@ export default function EditStudentModal({ open, onOpenChange, student }: EditSt
                 onBlur={() => handleBlur("id")}
                 placeholder="Numeric ID"
                 inputMode="numeric"
-                disabled={updateMutation.isPending}
+                disabled={lockedDisabled}
                 className={errors.id && touched.id ? "border-destructive" : ""}
               />
               {errors.id && touched.id && <p className="text-sm text-destructive">{errors.id}</p>}
@@ -321,20 +345,25 @@ export default function EditStudentModal({ open, onOpenChange, student }: EditSt
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label htmlFor="standard">Standard <span className="text-destructive">*</span></Label>
-              <Select value={formData.standard} onValueChange={(v) => handleChange("standard", v)} disabled={updateMutation.isPending}>
-                <SelectTrigger className={errors.standard && touched.standard ? "border-destructive" : ""}>
-                  <SelectValue placeholder="Select standard" />
-                </SelectTrigger>
-                <SelectContent>
-                  {STANDARDS.map((std) => <SelectItem key={std} value={std.toString()}>{std}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              {systemAccount ? (
+                // Plain text: a system account's standard (e.g. 0) may not be in STANDARDS
+                <Input id="standard" value={formData.standard} disabled />
+              ) : (
+                <Select value={formData.standard} onValueChange={(v) => handleChange("standard", v)} disabled={updateMutation.isPending}>
+                  <SelectTrigger className={errors.standard && touched.standard ? "border-destructive" : ""}>
+                    <SelectValue placeholder="Select standard" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STANDARDS.map((std) => <SelectItem key={std} value={std.toString()}>{std}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              )}
               {errors.standard && touched.standard && <p className="text-sm text-destructive">{errors.standard}</p>}
             </div>
 
             <div className="space-y-2">
               <Label htmlFor="year">Year <span className="text-destructive">*</span></Label>
-              <Select value={formData.year} onValueChange={(v) => handleChange("year", v)} disabled={updateMutation.isPending}>
+              <Select value={formData.year} onValueChange={(v) => handleChange("year", v)} disabled={lockedDisabled}>
                 <SelectTrigger className={errors.year && touched.year ? "border-destructive" : ""}>
                   <SelectValue placeholder="Select year" />
                 </SelectTrigger>

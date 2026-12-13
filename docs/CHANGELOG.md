@@ -4,6 +4,56 @@ Record of what was changed and why. Newest first. Each entry: what changed, why,
 
 ---
 
+## 2026-12-12 — Step 3: System accounts (School, Test, reserved 1000)
+
+### Why
+- Unlimited credit was decided by **roll number only** (`WILD_ROLL_NUMBERS = [0, 1000, 10000]`). Roll 1000
+  passed the normal 100–9999 range, so any student given roll 1000 could buy without balance limits.
+- System account numbers (0, 1000, 10000) could be given to normal students (add, edit, bulk add, bulk
+  roll assign, bulk ID assign).
+- System accounts could be renumbered, deactivated or deleted, and were left in the old year when a new
+  year started (POS couldn't find them).
+- Editing School failed: the form sent roll `0` / standard `0`, which the student rules reject.
+- A negative system account balance (normal, with unlimited credit) couldn't be topped up.
+
+### Changes
+| File | Change |
+|---|---|
+| `lib/config/constants.ts` | `SYSTEM_ACCOUNTS` — single list: School `0/0` std 0 (active), `1000/1000` (reserved), Test `10000/10000` std 1 (active, `excludeFromReports`). Helpers `isSystemNumber`, `getSystemAccount` (exact roll+ID pair), `isActiveSystemAccount`. `MAX_EXPORT_ROWS` moved here. |
+| `lib/constant.ts` | Removed (`WILD_ROLL_NUMBERS` replaced by `SYSTEM_ACCOUNTS`). |
+| `lib/api/system-account-guards.ts` (new) | `assertNoSystemNumbers` (roll/ID can't be given to a student), `assertNotSystemAccounts` (system account can't be changed by this action). |
+| `lib/api/validation-helpers.ts` | `readJsonBody` — read body once, then pick the schema. |
+| `lib/validations/student.ts` | `systemAccountCreateSchema`, `systemAccountUpdateSchema`. |
+| `api/transactions`, `confirmation-modal`, `shopping-cart` | Unlimited credit only for `isActiveSystemAccount` (roll **and** ID match an active account). |
+| `api/students` POST | System number → only the exact config pair, status `active`, SUPERUSER only, not already existing; standard from config, year = active year. Otherwise normal rules. |
+| `api/students/[id]` PATCH | System account: only name + mobile; any change to roll, ID, standard, year, active status → 400. Normal student: system numbers rejected. |
+| `api/students/[id]` DELETE | System accounts can't be deleted. |
+| `api/students/bulk-add` | System numbers rejected. |
+| `api/students/bulk-assign-roll-number` | System accounts can't be in the batch; system roll numbers rejected; removed the standard-`0` exception (students: 1–12 only). |
+| `api/students/bulk-assign-id` | System IDs rejected; system accounts keep their ID. |
+| `api/consumer-year-config` POST | Active system accounts move to the new year in the same DB transaction (+ `YEAR_CHANGE` audit log). |
+| `api/students/[id]/balance` | System accounts may go / stay negative (top-up of a negative balance works). |
+| `edit-student-modal.tsx` | System account: note "System account: School…", roll/ID/standard/year read-only (standard as text, so `0` shows), sends only name + mobile. |
+| `types/seller/pos.ts` | `Student.id` added (the API already returned it). |
+
+### Effects
+- Roll 1000 no longer has unlimited credit (reserved, no account yet).
+- To activate 1000 later: set its status to `'active'` (+ label/standard) in `SYSTEM_ACCOUNTS`, deploy, then a
+  SUPERUSER creates it via Add Student with roll 1000 and ID 1000.
+- Checked before the change: no normal student holds 0, 1000 or 10000.
+- Verified: `tsc` clean; ESLint — no new problems in changed files (3 unused-import warnings fixed).
+
+### Follow-ups
+- **Step 4 — exclude Test from reports and calculations:** list every route/screen that sums money or
+  stock first, decide each, then change one by one. Revert test sales made on the real DB.
+- **Step 5 — balance safety (`api/students/[id]/balance`):** roles SUPERUSER, ADMIN, ACCOUNTANT only
+  (today any logged-in user, incl. SELLER); transaction record + balance in one DB session; atomic `$inc`
+  instead of read-then-`$set` (concurrent top-ups can be lost).
+- Bulk roll / ID tabs: system account rows are rejected by the server; optionally make them read-only in
+  the UI.
+
+---
+
 ## 2026-12-11 — Dev container: locked-down sandbox where the app is developed and run
 
 > `.devcontainer/` is **not tracked by git** — this entry is the only record of the change.
@@ -126,4 +176,4 @@ fields (`students.id/rollNumber/standard`, `transactions.id/rollNumber`). No dat
 - `api/transactions/[id]/route.ts` still contains a copy of the transaction **POST**; no frontend calls it
   (removed in Step 2).
 - Student list query bugs (`year`, `isActive`, `includeInactive`), bulk-add `id` required.
-- Permanent accounts (`PERMANENT_ACCOUNTS`), constants file merge, year rollover.
+- Permanent accounts, constants file merge, year rollover (done in Step 3 as `SYSTEM_ACCOUNTS`).

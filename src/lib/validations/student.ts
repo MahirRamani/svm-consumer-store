@@ -28,6 +28,28 @@ export const createStudentSchema = z.object({
 
 export const updateStudentSchema = createStudentSchema.partial().extend({ isActive: z.boolean().optional() });;
 
+// ─── System accounts (SYSTEM_ACCOUNTS in lib/config/constants.ts) ────────────
+// Created with the roll/ID pair from the config; standard and year are set by the server.
+export const systemAccountCreateSchema = createStudentSchema
+  .pick({ name: true, mobileNo: true })
+  .extend({
+    rollNumber: z.number().int(),
+    id: z.number().int(),
+  });
+
+// Only name + mobile can change. Locked fields may be sent (the edit form sends every field),
+// but the route rejects them if they differ from the stored values.
+export const systemAccountUpdateSchema = createStudentSchema
+  .pick({ name: true, mobileNo: true })
+  .partial()
+  .extend({
+    rollNumber: z.number().optional(),
+    id: z.number().optional(),
+    standard: z.number().optional(),
+    year: z.string().optional(),
+    isActive: z.boolean().optional(),
+  });
+
 export const getStudentsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(1000).default(500),

@@ -24,6 +24,15 @@ export async function validateBody<T extends z.ZodType>(
 // =============================================
 // Validate Query Parameters
 // =============================================
+/** Reads the JSON body once without validating it (for handlers that pick a schema based on the data). */
+export async function readJsonBody(req: Request): Promise<unknown> {
+  try {
+    return await req.json();
+  } catch {
+    throw new ApiError('Invalid request body', 400);
+  }
+}
+
 export function validateQuery<T extends z.ZodType>(
   req: Request,
   schema: T

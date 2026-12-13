@@ -3,10 +3,16 @@ import { z } from 'zod';
 import connectDB from '@/lib/config/db';
 import { Student } from '@/models';
 import { withErrorHandler, successResponse, ApiError, errorResponse } from '@/lib/api/base-handler';
-import { validateBody, validateParams, objectIdSchema } from '@/lib/api/validation-helpers';
-import { withAuth, withRole, type AuthContext } from '@/lib/api/auth-helpers';
-import { updateStudentSchema, type UpdateStudentDto } from '@/lib/validations/student';
+import { readJsonBody, validateParams, objectIdSchema } from '@/lib/api/validation-helpers';
+import { withRole, type AuthContext } from '@/lib/api/auth-helpers';
+import {
+  updateStudentSchema,
+  systemAccountUpdateSchema,
+  type UpdateStudentDto,
+} from '@/lib/validations/student';
 import { ConsumerYearConfig } from '@/models';
+import { getSystemAccount } from '@/lib/config/constants';
+import { assertNoSystemNumbers, assertNotSystemAccounts } from '@/lib/api/system-account-guards';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -20,6 +26,24 @@ interface ConsumerYearConfigLean {
   consumerYear: string;
   isActive: boolean;
 }
+
+interface LockedFieldsLean {
+  rollNumber: number;
+  id: number;
+  standard: number;
+  year: string;
+  isActive: boolean;
+}
+
+// Fields a system account can't change (only name + mobile are editable)
+const LOCKED_FIELDS = ['rollNumber', 'id', 'standard', 'year', 'isActive'] as const;
+const LOCKED_FIELD_LABELS: Record<(typeof LOCKED_FIELDS)[number], string> = {
+  rollNumber: 'roll number',
+  id: 'ID',
+  standard: 'standard',
+  year: 'year',
+  isActive: 'active status',
+};
 
 // =============================================
 // GET - Single Student
@@ -63,7 +87,39 @@ const updateStudentHandler = async (
   await connectDB();
 
   const { id } = validateParams(await routeContext!.params, idParamsSchema);
-  const data = await validateBody(req, updateStudentSchema);
+  const body = await readJsonBody(req);
+
+  const existing = await Student.findById(id)
+    .select('rollNumber id standard year isActive')
+    .lean<LockedFieldsLean | null>();
+
+  if (!existing) {
+    throw new ApiError('Student not found', 404);
+  }
+
+  const account = getSystemAccount(existing);
+  let data: UpdateStudentDto;
+
+  if (account) {
+    // System account: only name + mobile may change; locked fields must be unchanged
+    const parsed = systemAccountUpdateSchema.parse(body);
+    for (const field of LOCKED_FIELDS) {
+      const value = parsed[field];
+      if (value !== undefined && value !== existing[field]) {
+        throw new ApiError(
+          `${account.label} is a system account — ${LOCKED_FIELD_LABELS[field]} can't be changed.`,
+          400
+        );
+      }
+    }
+    data = {
+      ...(parsed.name !== undefined && { name: parsed.name }),
+      ...(parsed.mobileNo !== undefined && { mobileNo: parsed.mobileNo }),
+    };
+  } else {
+    data = updateStudentSchema.parse(body);
+    assertNoSystemNumbers([{ rollNumber: data.rollNumber, id: data.id }]);
+  }
 
   const student = await Student.findByIdAndUpdate(id, data, {
     new: true,
@@ -88,6 +144,12 @@ const deleteStudentHandler = async (
   await connectDB();
 
   const { id } = validateParams(await routeContext!.params, idParamsSchema);
+
+  const existing = await Student.findById(id).select('rollNumber id').lean<LockedFieldsLean | null>();
+  if (existing) {
+    assertNotSystemAccounts([existing], "it can't be deleted");
+  }
+
   const result = await Student.findByIdAndDelete(id);
 
   if (!result) {

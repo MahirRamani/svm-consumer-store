@@ -4,6 +4,7 @@ import { Student } from '@/models';
 import { withErrorHandler, successResponse, ApiError } from '@/lib/api/base-handler';
 import { validateBody } from '@/lib/api/validation-helpers';
 import { withRole, type AuthContext } from '@/lib/api/auth-helpers';
+import { assertNoSystemNumbers, assertNotSystemAccounts } from '@/lib/api/system-account-guards';
 
 // GET — students without id assigned
 // const getStudentsWithoutIdHandler = async (req: Request) => {
@@ -61,6 +62,13 @@ const bulkAssignIdHandler = async (req: Request, authContext: AuthContext) => {
   await connectDB();
 
   const { assignments } = await validateBody(req, bulkAssignIdSchema);
+
+  // System account IDs can't be given to students, and system accounts keep their ID
+  assertNoSystemNumbers(assignments.map((a) => ({ id: a.id })));
+  const targets = await Student.find({ _id: { $in: assignments.map((a) => a.studentMongoId) } })
+    .select('rollNumber id')
+    .lean<{ rollNumber: number; id: number }[]>();
+  assertNotSystemAccounts(targets, "its ID can't be changed");
 
   // Check all IDs are unique within the batch
   const ids = assignments.map((a) => a.id);

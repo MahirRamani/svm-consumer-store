@@ -8,6 +8,7 @@ import { withErrorHandler, successResponse, ApiError } from '@/lib/api/base-hand
 import { validateBody } from '@/lib/api/validation-helpers';
 import { withRole, type AuthContext } from '@/lib/api/auth-helpers';
 import { STANDARDS } from '@/lib/config/constants';
+import { assertNoSystemNumbers, assertNotSystemAccounts } from '@/lib/api/system-account-guards';
 
 // ─── Schema — only rollNumber + standard, no id ───────────────────────────────
 
@@ -21,7 +22,7 @@ const assignRollsSchema = z.object({
           .refine((n) => Number.isInteger(n), { error: "Roll number must be an integer" })
           .refine((n) => n >= 100 && n <= 9999, { error: "Roll number must be 3 to 4 digits" }).optional(),  // "" → undefined
         standard: z.number()
-          .refine((n) => STANDARDS.includes(n as (typeof STANDARDS)[number]) || n === 0, {
+          .refine((n) => STANDARDS.includes(n as (typeof STANDARDS)[number]), {
             error: "Invalid standard selected",
           }).optional(),
       })
@@ -39,6 +40,7 @@ interface ConsumerYearConfigLean {
 
 interface StudentLean {
   _id: mongoose.Types.ObjectId;
+  id: number;
   rollNumber: number;
   standard: number;
   year: string;
@@ -102,7 +104,7 @@ const assignRollsHandler = async (req: Request, authContext: AuthContext) => {
   // ── 1. Fetch students — no isActive filter ─────────────────────────────────
   //       Students may be from a previous year; we update them to the new year
   const existingStudents = await Student.find({ _id: { $in: objectIdBatch } })
-    .select('_id rollNumber standard year name isActive')
+    .select('_id id rollNumber standard year name isActive')
     .lean<StudentLean[]>();
 
   if (existingStudents.length !== students.length) {
@@ -110,6 +112,11 @@ const assignRollsHandler = async (req: Request, authContext: AuthContext) => {
     const notFound = studentMongoIds.filter((id) => !foundIds.has(id));
     throw new ApiError(`Students not found: ${notFound.join(', ')}`, 404);
   }
+
+  // System accounts keep their roll/standard and move year automatically (Year Config);
+  // their roll numbers can't be given to students
+  assertNotSystemAccounts(existingStudents, "its roll number and standard can't be changed");
+  assertNoSystemNumbers(students.map((s) => ({ rollNumber: s.rollNumber })));
 
   const studentMap = new Map(existingStudents.map((s) => [s._id.toString(), s]));
 

@@ -27,6 +27,7 @@ import type { TransactionType } from '@/types'
 // =============================================
 export interface Student {
   _id: string;
+  id: number;
   name: string;
   rollNumber: number;
   year: string;

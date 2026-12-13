@@ -18,7 +18,7 @@ import type {
   TransactionData,
   TransactionApiResponse
 } from "@/types/seller/pos";
-import { WILD_ROLL_NUMBERS } from '@/lib/constant';
+import { isActiveSystemAccount } from '@/lib/config/constants';
 import { ObjectId } from 'mongoose';
 import { useSession } from 'next-auth/react';
 import { ApiResponse } from '@/lib/api/base-handler';
@@ -215,14 +215,14 @@ export default function ShoppingCart({
   }, [cartItems]);
 
   const canCheckout = useMemo(() => {
-    if (selectedStudent && WILD_ROLL_NUMBERS.includes(selectedStudent.rollNumber) && cartItems.length > 0) {
+    if (selectedStudent && isActiveSystemAccount(selectedStudent) && cartItems.length > 0) {
       return true;
     }
     return selectedStudent && cartItems.length > 0 && selectedStudent.balance >= total;
   }, [selectedStudent, cartItems, total]);
 
   const hasInsufficientBalance = useMemo(() => {
-    if (selectedStudent && WILD_ROLL_NUMBERS.includes(selectedStudent.rollNumber)) {
+    if (selectedStudent && isActiveSystemAccount(selectedStudent)) {
       return false;
     }
     return selectedStudent && cartItems.length > 0 && selectedStudent.balance < total;

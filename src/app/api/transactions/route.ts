@@ -359,7 +359,8 @@ const createPurchaseHandler = async (data: CreatePurchaseDto) => {
 
       const totalAmount = processedItems.reduce((sum, item) => sum + item.totalPrice, 0);
 
-      if (student.balance < totalAmount && !WILD_ROLL_NUMBERS.includes(student.rollNumber)) {
+      // Unlimited credit only for an exact roll+ID match with an active system account
+      if (student.balance < totalAmount && !isActiveSystemAccount(student)) {
         throw new ApiError(
           `Insufficient balance. Required: ₹${totalAmount}, Available: ₹${student.balance}`,
           400
@@ -587,7 +588,7 @@ export const POST = withErrorHandler(createTransactionHandler);
 import { Category } from '@/models';
 import { NextRequest, NextResponse } from 'next/server';
 import dbConnect from '@/lib/config/db';
-import { WILD_ROLL_NUMBERS } from '@/lib/constant';
+import { isActiveSystemAccount } from '@/lib/config/constants';
 import { TransactionType } from '@/types';
 
 // =============================================

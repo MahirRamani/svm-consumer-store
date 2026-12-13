@@ -11,7 +11,7 @@ import {
 import type { FilterQuery, Types } from 'mongoose';
 import { Category, Product } from '@/models';
 import { IStockTransaction } from '@/models/StockTransaction';
-import { MAX_EXPORT_ROWS } from '@/lib/constant';
+import { MAX_EXPORT_ROWS } from '@/lib/config/constants';
 
 // =============================================
 // GET - List Stock Transactions
