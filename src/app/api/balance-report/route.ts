@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import dbConnect from '@/lib/config/db';
 import { Transaction } from '@/models';
 import mongoose from 'mongoose';
+import { excludeFromReports } from '@/lib/api/system-account-filters';
 import ExcelJS from 'exceljs';
 
 interface BalanceReportFilter {
@@ -16,6 +17,7 @@ interface BalanceReportFilter {
     $gte?: Date;
     $lte?: Date;
   };
+  $nor?: Array<{ rollNumber: number; id: number }>;
 }
 
 interface PopulatedTransaction {
@@ -87,6 +89,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
     if (studentId && studentId !== "all") {
       filter.studentId = new mongoose.Types.ObjectId(studentId);
+    } else {
+      // "All students": leave out the Test account. Picking Test explicitly still shows its rows.
+      Object.assign(filter, excludeFromReports);
     }
 
     const now = new Date();

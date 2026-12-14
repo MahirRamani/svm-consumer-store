@@ -5,6 +5,7 @@ import { Product } from '@/models';
 import { Student } from '@/models';
 import { withErrorHandler, successResponse } from '@/lib/api/base-handler';
 import { withAuth, type AuthContext } from '@/lib/api/auth-helpers';
+import { excludeAllSystemAccounts, excludeFromReports } from '@/lib/api/system-account-filters';
 import type {
   AdminDashboardStats,
   SellerDashboardStats,
@@ -189,6 +190,7 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
         status: 'Completed',
         type: 'Purchase',
         createdAt: { $gte: today, $lt: tomorrow },
+        ...excludeFromReports,
       },
     },
     { $unwind: '$items' },
@@ -222,7 +224,7 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
     }
     : null;
 
-  // 3. Low Balance Students (threshold: 500)
+  // 3. Low Balance Students (threshold: 500) — system accounts have unlimited credit, not listed
   const lowBalanceStudentsRaw = await Student.aggregate<{
     _id: unknown;
     name: string;
@@ -235,6 +237,7 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
       $match: {
         isActive: true,
         balance: { $lt: 500 },
+        ...excludeAllSystemAccounts,
       },
     },
     {
@@ -259,13 +262,14 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
     mobileNo: student.mobileNo,
   }));
 
-  // 4. Highest Purchased Student (today by total amount)
+  // 4. Highest Purchased Student (today by total amount) — system accounts are not students
   const highestPurchasedResult = await Transaction.aggregate<HighestPurchasedAggregateResult>([
     {
       $match: {
         status: 'Completed',
         type: 'Purchase',
         createdAt: { $gte: today, $lt: tomorrow },
+        ...excludeAllSystemAccounts,
       },
     },
     {
@@ -328,6 +332,7 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
         status: 'Completed',
         type: 'Purchase',
         createdAt: { $gte: startOfMonth },
+        ...excludeFromReports,
       },
     },
     {
@@ -348,6 +353,7 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
         status: 'Completed',
         type: 'Purchase',
         createdAt: { $gte: lastMonthStart, $lte: lastMonthEnd },
+        ...excludeFromReports,
       },
     },
     {
@@ -370,6 +376,7 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
         status: 'Completed',
         type: 'Purchase',
         createdAt: { $gte: today, $lt: tomorrow },
+        ...excludeFromReports,
       },
     },
     { $unwind: '$items' },
@@ -407,6 +414,7 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
         status: 'Completed',
         type: 'Purchase',
         createdAt: { $gte: today, $lt: tomorrow },
+        ...excludeFromReports,
       },
     },
     { $unwind: '$items' },
@@ -448,6 +456,7 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
         status: 'Completed',
         type: 'Purchase',
         createdAt: { $gte: yesterday, $lt: today },
+        ...excludeFromReports,
       },
     },
     { $unwind: '$items' },

@@ -1,6 +1,7 @@
 // app/api/reports/sold/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import mongoose from 'mongoose';
+import { excludeFromReports } from '@/lib/api/system-account-filters';
 import dbConnect from '@/lib/config/db';
 import { Transaction } from '@/models';
 import { Product } from '@/models';
@@ -102,6 +103,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       status: "Completed",
       type: { $in: ["Purchase"] },
       createdAt: { $gte: dayStart, $lte: dayEnd },
+      ...excludeFromReports,
     };
 
     // ── Aggregate: unwind items, group by product + stockTransaction ──────────

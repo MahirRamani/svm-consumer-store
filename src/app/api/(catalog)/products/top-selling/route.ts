@@ -4,6 +4,7 @@ import dbConnect from '@/lib/config/db';
 import { Transaction } from '@/models';
 import { Product } from '@/models';
 import mongoose from 'mongoose';
+import { excludeFromReports } from '@/lib/api/system-account-filters';
 
 // =============================================
 // Type Definitions
@@ -95,6 +96,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           type: "Purchase",
           status: "Completed",
           ...dateFilter,
+          ...excludeFromReports,
         },
       },
       {

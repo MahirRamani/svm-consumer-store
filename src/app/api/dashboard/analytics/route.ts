@@ -4,6 +4,7 @@ import { Transaction } from '@/models';
 import { withErrorHandler, successResponse } from '@/lib/api/base-handler';
 import { validateQuery, objectIdSchema } from '@/lib/api/validation-helpers';
 import { withAuth, type AuthContext } from '@/lib/api/auth-helpers';
+import { excludeFromReports } from '@/lib/api/system-account-filters';
 import type { PipelineStage } from 'mongoose';
 
 // =============================================
@@ -36,6 +37,7 @@ const getAnalyticsHandler = async (req: Request, authContext: AuthContext) => {
         status: 'Completed',
         type: 'Purchase',
         createdAt: { $gte: thirtyDaysAgo },
+        ...excludeFromReports,
       },
     },
     { $unwind: '$items' },

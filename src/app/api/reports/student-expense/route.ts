@@ -18,6 +18,7 @@ import dbConnect from '@/lib/config/db';
 import { Student } from '@/models';
 import { Transaction } from '@/models';
 import mongoose from 'mongoose';
+import { excludeFromReports } from '@/lib/api/system-account-filters';
 
 interface StudentLean {
   _id: mongoose.Types.ObjectId;
@@ -47,7 +48,8 @@ export async function GET(req: NextRequest) {
     const periodEnd = new Date(`${toDate}T23:59:59+05:30`);
 
     // ── 1. Fetch all active students ──────────────────────────────────────
-    const students = await Student.find({ isActive: true })
+    // Test account left out (its row and its share of the totals)
+    const students = await Student.find({ isActive: true, ...excludeFromReports })
       .select("_id rollNumber name standard balance")
       .lean<StudentLean[]>();
 

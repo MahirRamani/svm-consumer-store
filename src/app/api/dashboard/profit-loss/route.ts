@@ -3,6 +3,7 @@ import connectDB from '@/lib/config/db';
 import { Transaction } from '@/models';
 import { withErrorHandler, successResponse } from '@/lib/api/base-handler';
 import { withAuth, type AuthContext } from '@/lib/api/auth-helpers';
+import { excludeFromReports } from '@/lib/api/system-account-filters';
 
 // =============================================
 // Handler
@@ -29,6 +30,7 @@ const getProfitLossHandler = async (req: Request, authContext: AuthContext) => {
           status: 'Completed',
           type: 'Purchase',
           createdAt: { $gte: date, $lte: endDate },
+          ...excludeFromReports,
         },
       },
       { $unwind: '$items' },
