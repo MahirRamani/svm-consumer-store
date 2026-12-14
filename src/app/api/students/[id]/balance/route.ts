@@ -1,27 +1,38 @@
 // app/api/students/[id]/balance/route.ts
 import { z } from 'zod';
+import mongoose from 'mongoose';
 import connectDB from '@/lib/config/db';
 import { Student } from '@/models';
 import { Transaction } from '@/models';
 import { withErrorHandler, successResponse, ApiError } from '@/lib/api/base-handler';
-import { validateBody, validateParams } from '@/lib/api/validation-helpers';
-import { withAuth, type AuthContext } from '@/lib/api/auth-helpers';
+import { validateBody, validateParams, objectIdSchema } from '@/lib/api/validation-helpers';
+import { withRole, type AuthContext } from '@/lib/api/auth-helpers';
 import { isActiveSystemAccount } from '@/lib/config/constants';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-const idParamsSchema = z.object({
-  id: z.string().min(1, 'Student ID is required'),
-});
+const idParamsSchema = z.object({ id: objectIdSchema });
 
 const balanceUpdateSchema = z.object({
-  amount: z.number().int().min(-100000).max(100000),
+  amount: z.number().int().min(-100000).max(100000)
+    .refine((n) => n !== 0, { error: "Amount can't be 0" }),
   reason: z.string().min(1).max(200),
 });
 
+interface StudentLean {
+  _id: mongoose.Types.ObjectId;
+  id: number;
+  rollNumber: number;
+  year: string;
+  balance: number;
+}
+
 // =============================================
-// PATCH - Update Student Balance
+// PATCH - Top up (amount > 0) or deduct (amount < 0)
 // =============================================
+// One DB transaction: the balance change and its Topup/Deduction record are saved together or not at all.
+// The balance is changed with an atomic $inc (never read-then-$set), so a sale or another top-up running
+// at the same moment can't be overwritten.
 const updateBalanceHandler = async (
   req: Request,
   authContext: AuthContext,
@@ -32,66 +43,75 @@ const updateBalanceHandler = async (
   const { id } = validateParams(await routeContext!.params, idParamsSchema);
   const { amount, reason } = await validateBody(req, balanceUpdateSchema);
 
-  const student = await Student.findById(id);
-
-  if (!student) {
-    throw new ApiError('Student not found', 404);
-  }
-
-  // Calculate new balance
-  const newBalance = (student.balance || 0) + amount;
-
-  // Prevent negative balance for deductions
-  // System accounts have unlimited credit, so their balance may be (and stay) negative
-  if (newBalance < 0 && !isActiveSystemAccount(student)) {
-    throw new ApiError('Insufficient balance', 400);
-  }
-
-  // Determine transaction type based on amount
   const type = amount > 0 ? 'Topup' : 'Deduction';
 
-  // Create transaction record
-  const transaction = await Transaction.create({
-    studentId: student._id,
-    year: student.year,
-    id: student.id,
-    rollNumber: student.rollNumber,
-    items: [], // No items for topup/deduction
-    totalAmount: Math.abs(amount), // Always positive in transaction record
-    status: 'Completed',
-    type,
-    reason,
-    performedBy: authContext.user?.id,
-  });
+  const session = await mongoose.startSession();
+  try {
+    const result = await session.withTransaction(async () => {
+      const student = await Student.findById(id)
+        .select('_id id rollNumber year balance')
+        .session(session)
+        .lean<StudentLean | null>();
 
-  // // Update student balance
-  // student.balance = newBalance;
-  // await student.save();
+      if (!student) {
+        throw new ApiError('Student not found', 404);
+      }
 
-  const updated = await Student.findByIdAndUpdate(
-    id,
-    { $set: { balance: newBalance } },
-    { new: true, runValidators: true, context: 'query' }
-  );
+      // Deduction must not take a normal student below 0 — checked in the same atomic update.
+      // System accounts (unlimited credit) may go / stay negative; top-ups are never blocked.
+      const mustStayNonNegative = amount < 0 && !isActiveSystemAccount(student);
+      const filter = mustStayNonNegative
+        ? { _id: student._id, balance: { $gte: -amount } }
+        : { _id: student._id };
 
-  return successResponse(
-    {
-      rollNumber: student.rollNumber,
-      newBalance: updated!.balance,
-      action: type === 'Topup' ? 'added to' : 'deducted from',
-    },
-    200,
-    `Balance ${type.toLowerCase()} successful`
-  );
+      const updated = await Student.findOneAndUpdate(
+        filter,
+        { $inc: { balance: amount } },
+        { new: true, session }
+      )
+        .select('balance')
+        .lean<{ balance: number } | null>();
 
-  // return successResponse(
-  //   {
-  //     student: student.toObject(),
-  //     transaction: transaction.toObject(),
-  //   },
-  //   200,
-  //   `Balance ${type.toLowerCase()} successful`
-  // );
+      if (!updated) {
+        throw new ApiError(
+          `Insufficient balance. Required: ₹${Math.abs(amount)}, Available: ₹${student.balance}`,
+          400
+        );
+      }
+
+      await Transaction.create(
+        [
+          {
+            studentId: student._id,
+            year: student.year,
+            id: student.id,
+            rollNumber: student.rollNumber,
+            items: [], // No items for topup/deduction
+            totalAmount: Math.abs(amount), // Always positive in transaction record
+            status: 'Completed',
+            type,
+            reason,
+            performedBy: authContext.user?.id,
+          },
+        ],
+        { session }
+      );
+
+      return { rollNumber: student.rollNumber, newBalance: updated.balance };
+    });
+
+    return successResponse(
+      {
+        rollNumber: result.rollNumber,
+        newBalance: result.newBalance,
+        action: type === 'Topup' ? 'added to' : 'deducted from',
+      },
+      200,
+      `Balance ${type.toLowerCase()} successful`
+    );
+  } finally {
+    await session.endSession();
+  }
 };
 
-export const PATCH = withErrorHandler(withAuth(updateBalanceHandler));
+export const PATCH = withErrorHandler(withRole(['SUPERUSER', 'ADMIN', 'ACCOUNTANT'])(updateBalanceHandler));

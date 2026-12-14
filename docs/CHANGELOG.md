@@ -1,10 +1,41 @@
 # Changelog
 
 Record of what was changed and why. Newest first. Each entry: what changed, why, effects, follow-ups.
+Open work is tracked in [PENDING.md](PENDING.md); standing engineering rules in [DECISIONS.md](DECISIONS.md).
 
 ---
 
-## 2026-12-12 — Step 3: System accounts (School, Test, reserved 1000)
+## 2026-12-14 — Step 5: Balance top-up / deduct safety
+
+`src/app/api/students/[id]/balance/route.ts` (used by the Top-up and Deduct modals, Students tab).
+
+### Why
+| Problem | Effect |
+|---|---|
+| `withAuth` — any logged-in user, incl. SELLER | Anyone with a login could add money to any student by calling the API |
+| Read balance → `$set` new balance | Lost money: a sale (`$inc`) or another top-up at the same moment was overwritten — e.g. a sale's deduction erased |
+| Topup/Deduction record and balance update were 2 separate writes | A failure between them left history and balance out of sync |
+| Amount `0` accepted | Empty ₹0 "Deduction" records |
+| Student ID not format-checked | Bad ID → 500 instead of 404 |
+
+### Changes
+- Roles: `withRole(['SUPERUSER', 'ADMIN', 'ACCOUNTANT'])` (Students tab is already limited to these).
+- One DB transaction (`session.withTransaction`, same pattern as sales): balance change + record together.
+- Atomic `$inc`. Deduction for a normal student uses the filter `balance >= amount`, so the check and the
+  update are one step on the latest balance. System accounts: no filter (negative allowed, Step 3).
+- Amount `0` → "Amount can't be 0". Student ID must be a valid ObjectId.
+- Response unchanged (`rollNumber`, `newBalance`, `action`) — modals and toasts work as before.
+- "Insufficient balance" message now includes required and available amounts.
+- Detailed reasoning (how `save()`/`$set` vs `$inc` work, timelines, why the transaction): see
+  [DECISIONS.md](DECISIONS.md) — D1.
+
+### Effects
+- No visible change for normal use; SELLER can no longer change balances.
+- Verified: `tsc` clean, ESLint clean for the file.
+
+---
+
+## 2026-12-12 — Step 3: System accounts (School, School Seva, Test)
 
 ### Why
 - Unlimited credit was decided by **roll number only** (`WILD_ROLL_NUMBERS = [0, 1000, 10000]`). Roll 1000
@@ -19,7 +50,7 @@ Record of what was changed and why. Newest first. Each entry: what changed, why,
 ### Changes
 | File | Change |
 |---|---|
-| `lib/config/constants.ts` | `SYSTEM_ACCOUNTS` — single list: School `0/0` std 0 (active), `1000/1000` (reserved), Test `10000/10000` std 1 (active, `excludeFromReports`). Helpers `isSystemNumber`, `getSystemAccount` (exact roll+ID pair), `isActiveSystemAccount`. `MAX_EXPORT_ROWS` moved here. |
+| `lib/config/constants.ts` | `SYSTEM_ACCOUNTS` — single list: School `0/0` std 0, School Seva `1000/1000` std 0, Test `10000/10000` std 1 (`excludeFromReports`) — all active; status `'reserved'` available for future numbers. Helpers `isSystemNumber`, `getSystemAccount` (exact roll+ID pair), `isActiveSystemAccount`. `MAX_EXPORT_ROWS` moved here. |
 | `lib/constant.ts` | Removed (`WILD_ROLL_NUMBERS` replaced by `SYSTEM_ACCOUNTS`). |
 | `lib/api/system-account-guards.ts` (new) | `assertNoSystemNumbers` (roll/ID can't be given to a student), `assertNotSystemAccounts` (system account can't be changed by this action). |
 | `lib/api/validation-helpers.ts` | `readJsonBody` — read body once, then pick the schema. |
@@ -37,20 +68,17 @@ Record of what was changed and why. Newest first. Each entry: what changed, why,
 | `types/seller/pos.ts` | `Student.id` added (the API already returned it). |
 
 ### Effects
-- Roll 1000 no longer has unlimited credit (reserved, no account yet).
-- To activate 1000 later: set its status to `'active'` (+ label/standard) in `SYSTEM_ACCOUNTS`, deploy, then a
-  SUPERUSER creates it via Add Student with roll 1000 and ID 1000.
+- Unlimited credit only for School, School Seva and Test — and only with the exact roll+ID pair.
+- **School Seva (`1000/1000`, std 0) is active.** If it doesn't exist in the DB yet, a SUPERUSER creates it via
+  Add Student with roll 1000 and ID 1000 (standard and year are set by the server).
+- New system account later: add/activate it in `SYSTEM_ACCOUNTS` (label, standard, `'active'`), deploy, then
+  create it the same way. `'reserved'` keeps a number free without an account.
 - Checked before the change: no normal student holds 0, 1000 or 10000.
 - Verified: `tsc` clean; ESLint — no new problems in changed files (3 unused-import warnings fixed).
 
 ### Follow-ups
-- **Step 4 — exclude Test from reports and calculations:** list every route/screen that sums money or
-  stock first, decide each, then change one by one. Revert test sales made on the real DB.
-- **Step 5 — balance safety (`api/students/[id]/balance`):** roles SUPERUSER, ADMIN, ACCOUNTANT only
-  (today any logged-in user, incl. SELLER); transaction record + balance in one DB session; atomic `$inc`
-  instead of read-then-`$set` (concurrent top-ups can be lost).
-- Bulk roll / ID tabs: system account rows are rejected by the server; optionally make them read-only in
-  the UI.
+Tracked in [PENDING.md](PENDING.md) (Step 4 — exclude Test from reports; Step 5 — balance top-up safety;
+bulk tabs read-only rows for system accounts).
 
 ---
 
@@ -175,5 +203,6 @@ fields (`students.id/rollNumber/standard`, `transactions.id/rollNumber`). No dat
 ### Follow-ups (discussed, not in this step)
 - `api/transactions/[id]/route.ts` still contains a copy of the transaction **POST**; no frontend calls it
   (removed in Step 2).
-- Student list query bugs (`year`, `isActive`, `includeInactive`), bulk-add `id` required.
+- Student list query bugs (`year`, `isActive`, `includeInactive`), bulk-add `id` required (now Step 6 in
+  [PENDING.md](PENDING.md)).
 - Permanent accounts, constants file merge, year rollover (done in Step 3 as `SYSTEM_ACCOUNTS`).
