@@ -9,15 +9,45 @@ _Last updated: 2026-12-14_
 
 ## Next steps
 
-### Step 4 — Exclude the Test account from reports and calculations
-`SYSTEM_ACCOUNTS` entry Test (`10000/10000`) has `excludeFromReports: true` (not applied yet).
-- First list every route and screen that sums money or stock (balance report, student expense,
-  dashboard stats, reports, exports, …); decide each one; then change one by one and test on the
-  copy DB.
-- School and School Seva stay in reports.
-- While listing stock routes: check every stock quantity change follows [DECISIONS.md](DECISIONS.md) D1
-  (atomic `$inc`, limit in the filter, transaction when several writes) — fix any read → `$set`.
-- Test sales made on the real DB: undo with the existing revert (restores stock + balance).
+### Step 4a — Login and role checks on unprotected APIs (urgent, large)
+`src/proxy.ts` skips every `/api/` path, so each route must check the login itself
+(`withAuth` / `withRole` from `@/lib/api/auth-helpers`). These have **no check at all** — anyone who can
+reach the server can call them without logging in:
+
+| API | Data / action |
+|---|---|
+| `POST /api/transactions` | **Creates sales and top-ups** (money + stock) |
+| `GET /api/transactions` | Full transaction history |
+| `balance-report` | Every transaction with student names, export |
+| `reports/student-expense` | Every student's balance, top-ups, spending |
+| `reports/sold`, `reports/stock`, `stock-transactions/report` | Revenue, stock, buying prices |
+| `products/top-selling` | Top products + revenue (used by POS → SELLER must keep access) |
+| `reports/categories` | Category names (no caller found — maybe remove) |
+
+- Also: `dashboard/stats`, `dashboard/analytics`, `dashboard/profit-loss` use `withAuth` (any role, incl.
+  SELLER) → decide roles for revenue/profit.
+- Suggested roles: SUPERUSER, ADMIN, ACCOUNTANT; SELLER only where the POS needs it. Decide per route;
+  check every screen still loads for each role.
+- Related (same area, decide together):
+  - Sale **price comes from the browser** (`item.price`) — the server should use the batch's selling price,
+    otherwise a modified request can sell at any price.
+  - `performedBy` comes from the request body — should be the logged-in user.
+
+### Step 4b — Revert: restore stock inside the transaction (urgent, small)
+`src/app/api/transactions/[id]/revert/route.ts` — `restoreStock` (~line 38)
+- `StockTransaction.findById` is called **without `.session(session)`** → the stock restore is saved
+  immediately, outside the revert's transaction. If the revert fails after it, balance and records roll
+  back but **stock stays increased**.
+- Uses read → `+=` → `save()` → change to `$inc` per [DECISIONS.md](DECISIONS.md) D1.
+- Decide: when a batch with `endedAt` set gets stock back (> 0), clear `endedAt`? (The pre-save hook never
+  clears it today.)
+
+### Step 4 follow-ups
+- Test sales already made on the real DB: undo with revert (restores stock + balance), after 4b.
+- `dashboard/stats` low-stock list: the stock lookup checks `$type` but the field is `stockType` → current
+  stock is always 0, so **every active product shows as low stock**. Fix the field name.
+- Sale balance check (`transactions/route.ts`) reads the balance, then `$inc` without a filter limit. Safe
+  (inside the transaction, conflicts retry) — optional: move the limit into the filter like Step 5.
 
 ### Step 6 — Student list query bugs
 `src/lib/validations/student.ts` (`getStudentsQuerySchema`), `src/app/api/students/route.ts`
@@ -45,6 +75,10 @@ _Last updated: 2026-12-14_
 ---
 
 ## Waiting on manual action
+- Step 4 (copy DB): make a sale as Test and as a normal student → dashboard / reports / POS top sellers
+  count only the normal student's sale; balance report "All students" hides Test, picking Test shows it.
+  Sale stock: sell a batch down to 0 → `endedAt` set; sell more than available → error with amounts; a
+  cart with 2+ items of the same product works.
 - Step 5 (balance safety): test top-up, deduct, over-deduct (error), and a SELLER login (403) on the
   copy DB, then commit.
 - Create **School Seva** (roll `1000`, ID `1000`) via Add Student as SUPERUSER, if it doesn't exist in

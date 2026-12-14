@@ -68,55 +68,72 @@ function validateParsedBody<T extends z.ZodType>(
 }
 
 // =============================================
+// Helper: Take stock out of one batch (atomic)
+// =============================================
+// One `$inc` with the "enough left" check in the filter (docs/DECISIONS.md D1), so two
+// sales can never both take the last units. Returns the new quantity, or null if the batch
+// doesn't exist, isn't a Buy batch, or has fewer than `quantity` left.
+// `findOneAndUpdate` skips the pre-save hook, so `endedAt` is set here when the batch hits 0.
+async function takeFromBatch(
+  stockTransactionId: mongoose.Types.ObjectId,
+  quantity: number,
+  session: mongoose.ClientSession
+): Promise<number | null> {
+  const updated = await StockTransaction.findOneAndUpdate(
+    { _id: stockTransactionId, stockType: 'Buy', quantityLeft: { $gte: quantity } },
+    { $inc: { quantityLeft: -quantity } },
+    { new: true, session }
+  )
+    .select('quantityLeft endedAt')
+    .lean();
+
+  if (!updated) return null;
+
+  if (updated.quantityLeft === 0 && !updated.endedAt) {
+    await StockTransaction.updateOne(
+      { _id: stockTransactionId, quantityLeft: 0, endedAt: null },
+      { $set: { endedAt: new Date() } },
+      { session }
+    );
+  }
+
+  return updated.quantityLeft;
+}
+
+// =============================================
 // Helper: Deduct Stock by Transaction ID
 // =============================================
 async function deductStockByTransactionId(
   stockTransactionId: mongoose.Types.ObjectId,
   quantityToDeduct: number,
-  session?: mongoose.ClientSession
+  session: mongoose.ClientSession
 ): Promise<{
   stockTransactionId: mongoose.Types.ObjectId;
   deductedQuantity: number;
   remainingQuantity: number;
 }> {
-  const stockTransaction = await StockTransaction.findById(stockTransactionId).session(session ?? null);
+  const remainingQuantity = await takeFromBatch(stockTransactionId, quantityToDeduct, session);
 
-  if (!stockTransaction) {
-    throw new ApiError(`Stock transaction not found: ${stockTransactionId}`, 404);
-  }
+  if (remainingQuantity === null) {
+    // Update didn't match — read the batch only to explain why
+    const stockTransaction = await StockTransaction.findById(stockTransactionId)
+      .select('stockType quantityLeft')
+      .session(session)
+      .lean();
 
-  if (stockTransaction.stockType !== 'Buy') {
-    throw new ApiError(`Stock transaction ${stockTransactionId} is not a Buy transaction`, 400);
-  }
-
-  const availableQuantity = stockTransaction.quantityLeft || 0;
-  if (availableQuantity < quantityToDeduct) {
+    if (!stockTransaction) {
+      throw new ApiError(`Stock transaction not found: ${stockTransactionId}`, 404);
+    }
+    if (stockTransaction.stockType !== 'Buy') {
+      throw new ApiError(`Stock transaction ${stockTransactionId} is not a Buy transaction`, 400);
+    }
     throw new ApiError(
-      `Insufficient stock in transaction ${stockTransactionId}. Required: ${quantityToDeduct}, Available: ${availableQuantity}`,
+      `Insufficient stock in transaction ${stockTransactionId}. Required: ${quantityToDeduct}, Available: ${stockTransaction.quantityLeft ?? 0}`,
       400
     );
   }
 
-  // //NOTE - Old (X endAt)
-  // const updatedStock = await StockTransaction.findByIdAndUpdate(
-  //   stockTransactionId,
-  //   { $inc: { quantityLeft: -quantityToDeduct } },
-  //   { new: true }
-  // );
-  stockTransaction.quantityLeft -= quantityToDeduct;
-  await stockTransaction.save();
-
-  // return {
-  //   stockTransactionId: stockTransaction._id,
-  //   deductedQuantity: quantityToDeduct,
-  //   remainingQuantity: updatedStock?.quantityLeft || 0,
-  // };
-
-  return {
-    stockTransactionId: stockTransaction._id,
-    deductedQuantity: quantityToDeduct,
-    remainingQuantity: stockTransaction.quantityLeft,
-  };
+  return { stockTransactionId, deductedQuantity: quantityToDeduct, remainingQuantity };
 }
 
 // =============================================
@@ -125,22 +142,24 @@ async function deductStockByTransactionId(
 async function deductStockFIFO(
   productId: mongoose.Types.ObjectId,
   quantityToDeduct: number,
-  session?: mongoose.ClientSession
+  session: mongoose.ClientSession
 ): Promise<Array<{
   stockTransactionId: mongoose.Types.ObjectId;
   deductedQuantity: number;
   remainingQuantity: number;
 }>> {
+  // Read only to plan which batches to use (oldest first); each deduction is atomic below
   const availableStock = await StockTransaction.find({
-    productId, // Changed from subProductId
+    productId,
     stockType: 'Buy',
     quantityLeft: { $gt: 0 },
-  }).sort({ purchaseDate: 1, createdAt: 1 }).session(session ?? null);
+  })
+    .select('_id quantityLeft')
+    .sort({ purchaseDate: 1, createdAt: 1 })
+    .session(session)
+    .lean();
 
-  const totalAvailable = availableStock.reduce(
-    (sum, stock) => sum + (stock.quantityLeft || 0),
-    0
-  );
+  const totalAvailable = availableStock.reduce((sum, stock) => sum + (stock.quantityLeft || 0), 0);
 
   if (totalAvailable < quantityToDeduct) {
     throw new ApiError(
@@ -155,28 +174,18 @@ async function deductStockFIFO(
   for (const stock of availableStock) {
     if (remainingToDeduct <= 0) break;
 
-    const availableInThisStock = stock.quantityLeft || 0;
-    const deductFromThis = Math.min(availableInThisStock, remainingToDeduct);
+    const deductFromThis = Math.min(stock.quantityLeft || 0, remainingToDeduct);
+    const remainingQuantity = await takeFromBatch(stock._id, deductFromThis, session);
 
-    // //NOTE - Old (X endAt)
-    // const updated = await StockTransaction.findByIdAndUpdate(
-    //   stock._id,
-    //   { $inc: { quantityLeft: -deductFromThis } },
-    //   { new: true }
-    // );
-    stock.quantityLeft -= deductFromThis;
-    await stock.save();
-
-    // deductions.push({
-    //   stockTransactionId: stock._id,
-    //   deductedQuantity: deductFromThis,
-    //   remainingQuantity: updated?.quantityLeft || 0,
-    // });
+    // Only possible if the batch changed after it was read; the whole sale is rolled back
+    if (remainingQuantity === null) {
+      throw new ApiError('Stock changed while saving the sale. Please try again.', 409);
+    }
 
     deductions.push({
       stockTransactionId: stock._id,
       deductedQuantity: deductFromThis,
-      remainingQuantity: stock.quantityLeft,
+      remainingQuantity,
     });
 
     remainingToDeduct -= deductFromThis;
@@ -319,43 +328,43 @@ const createPurchaseHandler = async (data: CreatePurchaseDto) => {
       if (!student) throw new ApiError('Student not found', 404);
       if (!student.isActive) throw new ApiError('Student account is inactive', 400);
 
-      const processedItems = await Promise.all(
-        data.items.map(async (item) => {
-          const productId = new mongoose.Types.ObjectId(item.productId);
+      // One item at a time: MongoDB doesn't support parallel operations inside one
+      // transaction, and two cart lines of the same product must not plan from the same stock.
+      const processedItems = [];
+      for (const item of data.items) {
+        const productId = new mongoose.Types.ObjectId(item.productId);
 
-          const product = await Product.findById(productId).session(session);
-          if (!product) throw new ApiError(`Product not found: ${item.productId}`, 404);
-          if (!product.isActive) throw new ApiError(`Product is inactive: ${product.name}`, 400);
+        const product = await Product.findById(productId).session(session);
+        if (!product) throw new ApiError(`Product not found: ${item.productId}`, 404);
+        if (!product.isActive) throw new ApiError(`Product is inactive: ${product.name}`, 400);
 
-          const totalPrice = item.quantity * item.price;
+        const totalPrice = item.quantity * item.price;
 
-          let stockDeduction;
-          let primaryStockTransactionId;
+        let stockDeduction;
+        let primaryStockTransactionId;
 
-          if (item.stockTransactionId) {
-            const stockTransactionId = new mongoose.Types.ObjectId(item.stockTransactionId);
-            // ⚠️ Pass session into your stock helpers too (see note below)
-            stockDeduction = await deductStockByTransactionId(stockTransactionId, item.quantity, session);
-            primaryStockTransactionId = stockTransactionId;
-          } else {
-            const fifoDeductions = await deductStockFIFO(productId, item.quantity, session);
-            stockDeduction = fifoDeductions;
-            primaryStockTransactionId = fifoDeductions[0]?.stockTransactionId;
-          }
+        if (item.stockTransactionId) {
+          const stockTransactionId = new mongoose.Types.ObjectId(item.stockTransactionId);
+          stockDeduction = await deductStockByTransactionId(stockTransactionId, item.quantity, session);
+          primaryStockTransactionId = stockTransactionId;
+        } else {
+          const fifoDeductions = await deductStockFIFO(productId, item.quantity, session);
+          stockDeduction = fifoDeductions;
+          primaryStockTransactionId = fifoDeductions[0]?.stockTransactionId;
+        }
 
-          return {
-            categoryId: item.categoryId
-              ? new mongoose.Types.ObjectId(item.categoryId)
-              : product.categoryId,
-            productId,
-            stockTransactionId: primaryStockTransactionId,
-            quantity: item.quantity,
-            price: item.price,
-            totalPrice,
-            _deduction: stockDeduction,
-          };
-        })
-      );
+        processedItems.push({
+          categoryId: item.categoryId
+            ? new mongoose.Types.ObjectId(item.categoryId)
+            : product.categoryId,
+          productId,
+          stockTransactionId: primaryStockTransactionId,
+          quantity: item.quantity,
+          price: item.price,
+          totalPrice,
+          _deduction: stockDeduction,
+        });
+      }
 
       const totalAmount = processedItems.reduce((sum, item) => sum + item.totalPrice, 0);
 

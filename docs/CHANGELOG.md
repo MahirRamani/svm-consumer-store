@@ -5,6 +5,71 @@ Open work is tracked in [PENDING.md](PENDING.md); standing engineering rules in 
 
 ---
 
+## 2026-12-14 — Step 4: Sale stock deduction made atomic
+
+`src/app/api/transactions/route.ts` (POS sale).
+
+### Why
+| Problem | Effect |
+|---|---|
+| Stock taken by read batch → subtract in code → `save()` | Against [DECISIONS.md](DECISIONS.md) D1. Inside the sale's transaction it ended up correct, but only through conflict retries |
+| Cart items processed in parallel (`Promise.all`) inside one MongoDB transaction | MongoDB doesn't support parallel operations in one transaction (can fail with errors); two cart lines of the same product could plan from the same stock read |
+
+### Changes
+- New helper `takeFromBatch`: one `$inc` on `quantityLeft` with `stockType: 'Buy'` and
+  `quantityLeft >= quantity` in the filter. Sets `endedAt` when the batch reaches 0 (the pre-save hook
+  doesn't run for `$inc` updates).
+- `deductStockByTransactionId`: uses `takeFromBatch`; reads the batch only when the update didn't match,
+  to give the same messages as before (not found / not a Buy batch / insufficient stock with amounts).
+- `deductStockFIFO`: reads batches (oldest first) only to plan, then `takeFromBatch` per batch. If a batch
+  changed in between → 409 "Stock changed while saving the sale. Please try again." (whole sale rolled back).
+- Cart items processed one by one.
+- Response unchanged (`stockDeductions` with `remainingQuantity`).
+- Detailed before/after and reasoning: [DECISIONS.md](DECISIONS.md) — D1 (stock example) and D2.
+
+### Effects
+- No visible change. A sale with many items is a few milliseconds slower (sequential), negligible.
+- Verified: `tsc` clean; no new ESLint problems.
+
+---
+
+## 2026-12-14 — Step 4: Test account left out of reports and calculations
+
+### Why
+Test (`10000/10000`, `excludeFromReports: true`) is used to try the app on the real DB. Its sales and
+balance were counted in sales totals, profit, top sellers and student reports.
+School and School Seva stay in all reports (real money).
+
+### Changes
+- New `src/lib/api/system-account-filters.ts`:
+  - `excludeFromReports` — `$nor` on the roll + ID pair of accounts with `excludeFromReports: true`.
+  - `excludeAllSystemAccounts` — same for all system accounts (for student rankings).
+  - Works on transactions (roll + ID saved at time of sale) and students. A future test account only needs
+    `excludeFromReports: true` in `SYSTEM_ACCOUNTS`.
+  - How `$nor`, spread `...` and `Object.assign` add it to queries: [DECISIONS.md](DECISIONS.md) — D3.
+
+| API → screen | Change |
+|---|---|
+| `dashboard/stats` → Overview | Test out of: top sold today, total sales (this / last month), today's sold products, today's and yesterday's profit. **All system accounts** out of: low balance students, highest purchasing student today |
+| `dashboard/analytics` → category/product chart | Test out |
+| `dashboard/profit-loss` → P&L chart | Test out |
+| `products/top-selling` → POS product order | Test out |
+| `reports/sold` → Reports tab | Test out |
+| `reports/student-expense` → Reports tab | Test row and its totals out |
+| `balance-report` → Balance report modal | "All students": Test out. Test picked explicitly: still shown |
+
+### Not changed (on purpose)
+- Transaction history list: Test stays visible (needed to review and revert test sales).
+- Stock reports (`reports/stock`, `stock-transactions/report`): physical stock — a Test sale really took
+  stock. Undo test sales with revert.
+
+### Effects
+- Dashboard and report numbers no longer include Test activity. School / School Seva no longer appear in
+  "low balance" (they have unlimited credit) or as "highest purchasing student".
+- Verified: `tsc` clean; no new ESLint problems.
+
+---
+
 ## 2026-12-14 — Step 5: Balance top-up / deduct safety
 
 `src/app/api/students/[id]/balance/route.ts` (used by the Top-up and Deduct modals, Students tab).
