@@ -44,8 +44,6 @@ reach the server can call them without logging in:
 
 ### Step 4 follow-ups
 - Test sales already made on the real DB: undo with revert (restores stock + balance), after 4b.
-- `dashboard/stats` low-stock list: the stock lookup checks `$type` but the field is `stockType` → current
-  stock is always 0, so **every active product shows as low stock**. Fix the field name.
 - Sale balance check (`transactions/route.ts`) reads the balance, then `$inc` without a filter limit. Safe
   (inside the transaction, conflicts retry) — optional: move the limit into the filter like Step 5.
 

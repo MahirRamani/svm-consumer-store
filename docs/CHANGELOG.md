@@ -5,6 +5,32 @@ Open work is tracked in [PENDING.md](PENDING.md); standing engineering rules in 
 
 ---
 
+## 2026-12-15 — Fix: dashboard low-stock list (real quantities, price removed)
+
+`src/app/api/dashboard/stats/route.ts`, `src/components/modals/low-stock-modal.tsx`,
+`src/types/dashboard/overview.ts`, `src/types/index.ts` (Overview → low stock products, all roles).
+
+### Why
+| Problem | Effect |
+|---|---|
+| Stock lookup summed `quantityLeft` only where `$type` is `'Buy'`, but the field is `stockType` | Condition never true → stock always 0 → **every active product listed as low stock, with stock 0** |
+| Price = `$last: '$sellingPrice'` over all the product's stock rows (Buy, Sell, Adjustment), in no defined order | Shown price could be any batch's, not the current one |
+
+### Changes
+- `$eq: ['$type', 'Buy']` → `$eq: ['$stockType', 'Buy']`.
+- Price removed from the list (decision: a low-stock alert is about quantity; the price is on the POS and
+  the stock report). Removed from the API (`latestPrice`, `price`), the `LowStockProduct` type (both copies)
+  and the modal.
+
+### Effects
+- Stock shown = sum of `quantityLeft` of the product's Buy batches (same number the POS can sell).
+- Only products at or below their `lowStockThreshold` are listed; the count on the card drops to the real
+  number.
+- Low stock modal: name, category, "X left" — no price.
+- Verified: `tsc` clean.
+
+---
+
 ## 2026-12-14 — Step 4: Sale stock deduction made atomic
 
 `src/app/api/transactions/route.ts` (POS sale).

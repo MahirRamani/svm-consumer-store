@@ -36,7 +36,6 @@ export interface LowStockProduct {
   name: string;
   size?: string;
   category: string;
-  price: number;
   stock: number;
 }
 

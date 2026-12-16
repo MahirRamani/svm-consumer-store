@@ -22,7 +22,6 @@ import type {
 
 interface StockInfo {
   currentStock: number;
-  latestPrice: number;
 }
 
 interface ProductWithStock {
@@ -33,7 +32,6 @@ interface ProductWithStock {
   lowStockThreshold: number;
   stockInfo?: StockInfo;
   currentStock: number;
-  price: number;
   categoryId?: unknown;
   category?: {
     _id: unknown;
@@ -126,10 +124,10 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
               _id: null,
               currentStock: {
                 $sum: {
-                  $cond: [{ $eq: ['$type', 'Buy'] }, '$quantityLeft', 0],
+                  // StockTransaction's field is `stockType` (was '$type' → always 0, every product "low")
+                  $cond: [{ $eq: ['$stockType', 'Buy'] }, '$quantityLeft', 0],
                 },
               },
-              latestPrice: { $last: '$sellingPrice' },
             },
           },
         ],
@@ -142,7 +140,6 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
     {
       $addFields: {
         currentStock: { $ifNull: ['$stockInfo.currentStock', 0] },
-        price: { $ifNull: ['$stockInfo.latestPrice', 0] },
       },
     },
     {
@@ -166,7 +163,6 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
         size: 1,
         imageURL: 1,
         category: 1,
-        price: 1,
         currentStock: 1,
         lowStockThreshold: 1,
       },
@@ -179,7 +175,6 @@ const getDashboardStatsHandler = async (req: Request, authContext: AuthContext) 
     name: product.name,
     size: product.size,
     category: product.category?.name || 'Uncategorized',
-    price: parseInt(product.price.toString()),
     stock: product.currentStock,
   }));
 
