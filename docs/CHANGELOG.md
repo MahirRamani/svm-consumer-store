@@ -5,6 +5,70 @@ Open work is tracked in [PENDING.md](PENDING.md); standing engineering rules in 
 
 ---
 
+## 2026-12-17 — Step 4d: Revert hardening
+
+`src/app/api/transactions/[id]/revert/route.ts` (Transaction history → Revert / Partial revert).
+Example used below: sale T1 to Ravi (roll 101, ID 5001, 2026-27) = Pen 3 × ₹10 (batch B1) + Notebook
+2 × ₹50 (batch B7) = ₹130.
+
+### Why
+| # | Problem | Example |
+|---|---|---|
+| 1 | Partial refund = `totalPrice` **from the request** | Revert Notebook with an edited request `totalPrice: 1000` → Ravi got ₹1000 back instead of ₹100 |
+| 2 | Batch to restore = `stockTransactionId` **from the request**, unchecked | Edited request with a Chips batch → Chips +2 that never existed, Notebook stays 2 short |
+| 3 | Revert overwrote the sale's saved `rollNumber` / `id` / `year` with the student's **current** values | Ravi is roll 214 in 2027-28; reverting T1 then made T1 show roll 214 / 2027-28 |
+| 5 | Sale lines looked up by product only | Pen 3 from B1 + Pen 2 from B2 → only one Pen line could be found; checks used the wrong line |
+| 6 | "Already reverted" = regex search on `reason` over all transactions | No index → slower every year; redundant (a reverted sale is no longer `Purchase`) |
+| 7 | `withAuth` — any role, incl. SELLER, could revert (= give money back) | With #1, a seller could add any amount to any student |
+
+### Changes
+- Refund per line from the **original line**: whole line → its saved `totalPrice`; part → `quantity ×
+  original price`. Request `price` / `totalPrice` are optional and ignored ([DECISIONS.md](DECISIONS.md) D4).
+- Lines matched by **product + batch**; stock restored into the **original line's batch**. Unknown
+  product/batch pair → 400. The same line twice in one request counts together against the sold quantity.
+- The sale's `rollNumber` / `id` / `year` are no longer changed. Only `type` / `status` are set, with
+  `updateOne` filtered on `type: 'Purchase'` → two reverts at the same moment can't both succeed (409
+  "Transaction has already been reverted"). The revert record copies roll/ID/year from the sale (student's
+  current values only if an old sale lacks them).
+- `reason` regex check removed.
+- Roles: `withRole(['SUPERUSER', 'ADMIN', 'ACCOUNTANT'])` (same as top-up / deduct).
+- Response unchanged; `previousBalance` now = new balance − refund (exact, from the atomic update).
+
+### Effects
+- Normal use unchanged (the modal already sent the original values). SELLER gets 403 on revert.
+- Not changed here: partial reverts missing from reports → [PENDING.md](PENDING.md) Step 4e (option A).
+- Verified: `tsc` clean; ESLint clean for the file.
+
+---
+
+## 2026-12-17 — Step 4b: Revert restores stock inside its transaction
+
+`src/app/api/transactions/[id]/revert/route.ts` (Transaction history → Revert / Partial revert).
+
+### Why
+| Problem | Effect |
+|---|---|
+| `restoreStock` read the batch **without the session** and `save()`d outside the transaction | Stock was restored immediately. If the revert failed afterwards, balance and records rolled back but **stock stayed increased** (stock higher than reality) |
+| Read → `+=` → `save()` | Against [DECISIONS.md](DECISIONS.md) D1 — a sale at the same moment could be overwritten (outside a transaction nothing retries) |
+| Items restored in parallel (`Promise.all`) | Against D2 — once inside the session, parallel operations in one transaction aren't supported |
+
+### Changes
+- `restoreStock`: one `findOneAndUpdate` with filter `{ _id, stockType: 'Buy' }` and
+  `{ $inc: { quantityLeft: +qty }, $set: { endedAt: null } }`, with the session. `endedAt` cleared as before
+  (a restore always leaves stock > 0, so the batch is active again) — now in the same atomic update.
+- If the update doesn't match, the batch is checked only to explain: not found (404) / not a Buy batch
+  (400) — same messages as before.
+- Full and partial revert: items processed one by one.
+- Response and revert behaviour otherwise unchanged.
+
+### Effects
+- No visible change. A failed revert now leaves stock untouched.
+- Other revert problems found (refund amount from the request, snapshot overwritten, partial reverts
+  missing from reports, …) → [PENDING.md](PENDING.md) Step 4d, not changed here.
+- Verified: `tsc` clean; ESLint clean for the file.
+
+---
+
 ## 2026-12-15 — Fix: dashboard low-stock list (real quantities, price removed)
 
 `src/app/api/dashboard/stats/route.ts`, `src/components/modals/low-stock-modal.tsx`,

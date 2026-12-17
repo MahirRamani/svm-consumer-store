@@ -5,6 +5,30 @@ Newest first. Each entry: rule, why, how to apply, where it's used.
 
 ---
 
+## D4 — The server decides money and stock from stored data, never from the request
+
+_Decided 2026-12-17 (Step 4d, revert hardening)._
+
+### Rule
+- Amounts (refund, price, total) and which stock batch is affected are taken from **the database**
+  (original sale line, stock batch), not from values the browser sends.
+- The request only says **what** to do (which sale, which line, how many); the server checks it against
+  stored data and computes the money.
+- Fields the UI still sends for display (e.g. `price`, `totalPrice`) are accepted but ignored.
+
+### Why
+Anything in a request can be changed by the user (browser dev tools, any HTTP tool). Example: partial
+revert of Notebook 2 × ₹50 — the modal sends `totalPrice: 100`; an edited request sends `1000` and, before
+Step 4d, the student got ₹1000 back.
+
+### Where it's used
+| Operation | File | Status |
+|---|---|---|
+| Revert refund + batch | `src/app/api/transactions/[id]/revert/route.ts` | Done (Step 4d) |
+| Sale price (`item.price` from the POS) | `src/app/api/transactions/route.ts` | **Not yet** — [PENDING.md](PENDING.md) Step 4a |
+
+---
+
 ## D3 — Leave system accounts out of reports with a shared roll + ID `$nor` filter
 
 _Decided 2026-12-14 (Step 4, Test account out of reports)._
@@ -199,11 +223,13 @@ start transaction → read student → $inc balance → create Topup record → 
 | Revert (balance +) | `src/app/api/transactions/[id]/revert/route.ts` |
 | Top-up / deduct | `src/app/api/students/[id]/balance/route.ts` (fixed in Step 5; was read → `$set`) |
 | Sale (stock −) | `src/app/api/transactions/route.ts` — `takeFromBatch` (fixed in Step 4; was read → `save()`) |
-| Revert (stock +) | `src/app/api/transactions/[id]/revert/route.ts` — **not yet**: read → `save()` and outside the session, see [PENDING.md](PENDING.md) Step 4b |
+| Revert (stock +) | `src/app/api/transactions/[id]/revert/route.ts` — `restoreStock` (fixed in Step 4b; was read → `save()` outside the session) |
 
 **Note — `endedAt`:** `findOneAndUpdate` / `updateOne` skip Mongoose `pre('save')` hooks. The
 StockTransaction hook sets `endedAt` when `quantityLeft` reaches 0, so code that changes stock with `$inc`
-must set it itself (as `takeFromBatch` does), and a restore above 0 must decide whether to clear it.
+must set it itself (as `takeFromBatch` does). A restore (revert) must clear it — the batch has stock again;
+revert already does this explicitly. `endedAt` is only read by the stock report (POS / FIFO use
+`quantityLeft > 0`), so a wrong value misreports, it doesn't block sales.
 
 ### Stock example — sale (`takeFromBatch`, Step 4)
 **Before** (`deductStockByTransactionId`, same pattern in FIFO):

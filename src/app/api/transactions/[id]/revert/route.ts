@@ -4,7 +4,8 @@ import { Transaction } from '@/models';
 import { Student } from '@/models';
 import { StockTransaction } from '@/models';
 import { withErrorHandler, successResponse, ApiError } from '@/lib/api/base-handler';
-import { withAuth, type AuthContext } from '@/lib/api/auth-helpers';
+import { withRole, type AuthContext } from '@/lib/api/auth-helpers';
+import type { ITransactionItem } from '@/models/Transaction';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 
@@ -30,33 +31,30 @@ type RevertTransactionDto = z.infer<typeof revertTransactionSchema>;
 // =============================================
 // Helper: Restore Stock
 // =============================================
+// One atomic `$inc` inside the revert's transaction (docs/DECISIONS.md D1): if the revert fails
+// later, the stock restore rolls back with it. A restore always leaves stock > 0, so the batch
+// is active again → `endedAt` cleared in the same update (the pre-save hook doesn't run here).
 async function restoreStock(
   stockTransactionId: mongoose.Types.ObjectId,
   quantityToRestore: number,
-  session?: mongoose.ClientSession
+  session: mongoose.ClientSession
 ): Promise<void> {
-  const stockTransaction = await StockTransaction.findById(stockTransactionId);
+  const updated = await StockTransaction.findOneAndUpdate(
+    { _id: stockTransactionId, stockType: 'Buy' },
+    { $inc: { quantityLeft: quantityToRestore }, $set: { endedAt: null } },
+    { new: true, session }
+  )
+    .select('_id')
+    .lean();
 
-  if (!stockTransaction) {
+  if (updated) return;
+
+  // Update didn't match — read only to explain why (same messages as before)
+  const exists = await StockTransaction.exists({ _id: stockTransactionId }).session(session);
+  if (!exists) {
     throw new ApiError(`Stock transaction not found: ${stockTransactionId}`, 404);
   }
-
-  if (stockTransaction.stockType !== 'Buy') {
-    throw new ApiError(
-      `Cannot restore stock to non-Buy transaction: ${stockTransactionId}`,
-      400
-    );
-  }
-
-  // Restore the quantity
-  stockTransaction.quantityLeft += quantityToRestore;
-
-  // If quantity was 0 and we're restoring, clear endedAt
-  if (stockTransaction.endedAt && stockTransaction.quantityLeft > 0) {
-    stockTransaction.endedAt = null;
-  }
-
-  await stockTransaction.save();
+  throw new ApiError(`Cannot restore stock to non-Buy transaction: ${stockTransactionId}`, 400);
 }
 
 // =============================================
@@ -105,9 +103,11 @@ const revertTransactionHandler = async (
     let responsePayload: unknown;
 
     await session.withTransaction(async () => {
-      const originalTransaction = await Transaction.findById(id).session(session);
+      const originalTransaction = await Transaction.findById(id).session(session).lean();
       if (!originalTransaction) throw new ApiError('Transaction not found', 404);
 
+      // A reverted sale is no longer 'Purchase' ('Reverted' / 'Partial Reverted'), so this also
+      // blocks a second revert (the old `reason` regex search over all transactions was redundant).
       if (originalTransaction.type !== 'Purchase') {
         throw new ApiError('Only Purchase transactions can be reverted', 400);
       }
@@ -115,109 +115,104 @@ const revertTransactionHandler = async (
         throw new ApiError('Transaction is already cancelled', 400);
       }
 
-      const existingRevert = await Transaction.findOne({
-        type: { $in: ['Revert', 'Partial Revert'] },
-        reason: { $regex: id, $options: 'i' },
-      }).session(session);
-
-      if (existingRevert && data.revertType === 'Full') {
-        throw new ApiError('Transaction has already been reverted', 400);
-      }
-
-      const student = await Student.findById(originalTransaction.studentId).session(session);
+      const student = await Student.findById(originalTransaction.studentId)
+        .select('_id id year rollNumber')
+        .session(session)
+        .lean<{ _id: mongoose.Types.ObjectId; id: number; year: string; rollNumber: number }>();
       if (!student) throw new ApiError('Student not found', 404);
 
+      const originalItems = originalTransaction.items || [];
       let revertAmount = 0;
-      let revertItems: typeof originalTransaction.items = [];
+      let revertItems: ITransactionItem[] = [];
 
       if (data.revertType === 'Full') {
         revertAmount = originalTransaction.totalAmount;
-        revertItems = originalTransaction.items || [];
-
-        if (revertItems.length > 0) {
-          await Promise.all(
-            revertItems.map(async (item) => {
-              if (item.stockTransactionId) {
-                await restoreStock(
-                  new mongoose.Types.ObjectId(item.stockTransactionId),
-                  item.quantity,
-                  session  // ✅ pass session
-                );
-              }
-            })
-          );
-        }
-
-        originalTransaction.type = 'Reverted';
-        originalTransaction.status = 'Cancelled';
-        originalTransaction.id = student.id;
-        originalTransaction.year = student.year;
-        originalTransaction.rollNumber = student.rollNumber
-        await originalTransaction.save({ session });
+        revertItems = originalItems;
       } else {
         if (!data.items || data.items.length === 0) {
           throw new ApiError('Items are required for partial revert', 400);
         }
 
-        const originalItemsMap = new Map(
-          (originalTransaction.items || []).map(item => [item.productId.toString(), item])
+        // A sale line = product + batch (the same product can be on 2 lines from 2 batches)
+        const lineKey = (productId: unknown, stockTransactionId: unknown) =>
+          `${String(productId)}:${stockTransactionId ? String(stockTransactionId) : ''}`;
+        const originalLines = new Map(
+          originalItems.map((item) => [lineKey(item.productId, item.stockTransactionId), item])
         );
+        const requestedQty = new Map<string, number>();
 
-        revertItems = await Promise.all(
-          data.items.map(async (item) => {
-            const originalItem = originalItemsMap.get(item.productId);
-            if (!originalItem) {
-              throw new ApiError(`Product ${item.productId} not found in original transaction`, 400);
-            }
-            if (item.quantity > originalItem.quantity) {
-              throw new ApiError(
-                `Revert quantity (${item.quantity}) exceeds original quantity (${originalItem.quantity})`,
-                400
-              );
-            }
+        for (const item of data.items) {
+          const key = lineKey(item.productId, item.stockTransactionId);
+          const originalItem = originalLines.get(key);
+          if (!originalItem) {
+            throw new ApiError(
+              `Product ${item.productId} with stock batch ${item.stockTransactionId} not found in original transaction`,
+              400
+            );
+          }
 
-            if (item.stockTransactionId) {
-              await restoreStock(
-                new mongoose.Types.ObjectId(item.stockTransactionId),
-                item.quantity,
-                session  // ✅ pass session
-              );
-            }
+          // Same line listed twice in one request counts together
+          const totalQty = (requestedQty.get(key) ?? 0) + item.quantity;
+          if (totalQty > originalItem.quantity) {
+            throw new ApiError(
+              `Revert quantity (${totalQty}) exceeds original quantity (${originalItem.quantity})`,
+              400
+            );
+          }
+          requestedQty.set(key, totalQty);
 
-            revertAmount += item.totalPrice;
+          // Refund from the ORIGINAL line's price — price / totalPrice in the request are ignored
+          const totalPrice =
+            item.quantity === originalItem.quantity
+              ? originalItem.totalPrice
+              : item.quantity * originalItem.price;
+          revertAmount += totalPrice;
 
-            return {
-              categoryId: originalItem.categoryId,
-              productId: new mongoose.Types.ObjectId(item.productId),
-              stockTransactionId: new mongoose.Types.ObjectId(item.stockTransactionId),
-              quantity: item.quantity,
-              price: item.price,
-              totalPrice: item.totalPrice,
-            };
-          })
-        );
+          revertItems.push({
+            categoryId: originalItem.categoryId,
+            productId: originalItem.productId,
+            stockTransactionId: originalItem.stockTransactionId, // restore into the batch it was sold from
+            quantity: item.quantity,
+            price: originalItem.price,
+            totalPrice,
+          });
+        }
+      }
 
-        originalTransaction.type = 'Partial Reverted';
-        // originalTransaction.status = 'Cancelled';
-        originalTransaction.id = student.id;
-        originalTransaction.year = student.year;
-        originalTransaction.rollNumber = student.rollNumber;
-        await originalTransaction.save({ session });
+      // One item at a time — no parallel operations inside a transaction (DECISIONS.md D2)
+      for (const item of revertItems) {
+        if (item.stockTransactionId) {
+          await restoreStock(item.stockTransactionId, item.quantity, session);
+        }
+      }
+
+      // Only type/status change. The sale keeps its own rollNumber / id / year (snapshot at time of
+      // sale). Filter on type 'Purchase' → two reverts at the same moment can't both succeed.
+      const newType = data.revertType === 'Full' ? 'Reverted' : 'Partial Reverted';
+      const newStatus = data.revertType === 'Full' ? 'Cancelled' : originalTransaction.status;
+      const marked = await Transaction.updateOne(
+        { _id: originalTransaction._id, type: 'Purchase' },
+        { $set: { type: newType, status: newStatus } },
+        { session }
+      );
+      if (marked.matchedCount === 0) {
+        throw new ApiError('Transaction has already been reverted', 409);
       }
 
       const updatedStudent = await Student.findByIdAndUpdate(
         originalTransaction.studentId,
         { $inc: { balance: revertAmount } },
-        { new: true, runValidators: true, session }  // ✅ pass session
+        { new: true, runValidators: true, session }
       );
 
-      // ✅ If this throws (e.g. missing `id` field), everything above rolls back
+      // Revert record copies who bought it from the sale; student's current values only if an old
+      // sale is missing them
       const revertTransaction = await Transaction.create(
         [{
           studentId: originalTransaction.studentId,
           id: originalTransaction.id ?? student.id,
-          year: originalTransaction.year,
-          rollNumber: originalTransaction.rollNumber,
+          year: originalTransaction.year ?? student.year,
+          rollNumber: originalTransaction.rollNumber ?? student.rollNumber,
           items: revertItems,
           totalAmount: revertAmount,
           status: 'Completed',
@@ -225,21 +220,21 @@ const revertTransactionHandler = async (
           reason: `${data.revertType === 'Full' ? 'Full' : 'Partial'} revert of transaction ${id}: ${data.reason}`,
           performedBy: authContext.user.id,
         }],
-        { session }  // ✅ create() with session needs array form
+        { session }  // create() with session needs array form
       );
 
       responsePayload = {
         revertTransaction: revertTransaction[0],
         originalTransaction: {
           id: originalTransaction._id,
-          status: originalTransaction.status,
-          type: originalTransaction.type,
+          status: newStatus,
+          type: newType,
         },
         student: {
           id: updatedStudent?._id,
           name: updatedStudent?.name,
           rollNumber: updatedStudent?.rollNumber,
-          previousBalance: student.balance,
+          previousBalance: (updatedStudent?.balance ?? 0) - revertAmount,
           newBalance: updatedStudent?.balance,
           amountRestored: revertAmount,
         },
@@ -263,4 +258,7 @@ const revertTransactionHandler = async (
 // =============================================
 // Export Route
 // =============================================
-export const POST = withErrorHandler(withAuth(revertTransactionHandler));
+// Revert = money back to the student → same roles as top-up / deduct
+export const POST = withErrorHandler(
+  withRole(['SUPERUSER', 'ADMIN', 'ACCOUNTANT'])(revertTransactionHandler)
+);

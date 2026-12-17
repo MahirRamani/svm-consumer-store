@@ -33,17 +33,31 @@ reach the server can call them without logging in:
     otherwise a modified request can sell at any price.
   - `performedBy` comes from the request body — should be the logged-in user.
 
-### Step 4b — Revert: restore stock inside the transaction (urgent, small)
-`src/app/api/transactions/[id]/revert/route.ts` — `restoreStock` (~line 38)
-- `StockTransaction.findById` is called **without `.session(session)`** → the stock restore is saved
-  immediately, outside the revert's transaction. If the revert fails after it, balance and records roll
-  back but **stock stays increased**.
-- Uses read → `+=` → `save()` → change to `$inc` per [DECISIONS.md](DECISIONS.md) D1.
-- Decide: when a batch with `endedAt` set gets stock back (> 0), clear `endedAt`? (The pre-save hook never
-  clears it today.)
+### Step 4e — Partial reverts counted in reports (decided: option A; details to confirm)
+Today a partly reverted sale becomes `type: 'Partial Reverted'` (full original `totalAmount`) and sales
+reports count only `type: 'Purchase'` → **the kept part of the sale vanishes** from sales, profit, top
+sellers, sold report, student expense.
+
+Example: sale T1 = Pen 3 × ₹10 + Notebook 2 × ₹50 = ₹130; Notebook line reverted (₹100).
+Reports show ₹0 / 0 pens for T1; correct is ₹30 / 3 pens.
+
+**Decision (2026-12-17): option A** — the sale stays `Purchase`; the return is its own record linked to it;
+reports = sales − returns (₹130 − ₹100 = ₹30).
+
+Proposed details (to confirm before code):
+- `Transaction.originalTransactionId` (indexed) on `Partial Revert` records → link to the sale.
+- Partial revert: sale stays `type: 'Purchase'`. Several partial reverts allowed, each line limited to
+  quantity sold − quantity already returned (sum of linked returns).
+- Full revert: unchanged (sale → `Reverted` / `Cancelled`, out of reports), allowed only while nothing
+  was returned yet; after partial returns, return the rest with another partial revert.
+- Reports subtract `Partial Revert` lines/amounts: dashboard stats (sales, top sold, today's sold,
+  profit), analytics, profit-loss, top-selling, sold, student-expense.
+- Transaction history: show "Partly returned" on the sale; revert modal shows remaining quantity per line.
+- One-time data fix: existing `Partial Reverted` sales → `Purchase`, and set `originalTransactionId` on
+  their `Partial Revert` records (sale ID is in the `reason` text).
 
 ### Step 4 follow-ups
-- Test sales already made on the real DB: undo with revert (restores stock + balance), after 4b.
+- Test sales already made on the real DB: undo with revert (restores stock + balance) — safe now (4b done).
 - Sale balance check (`transactions/route.ts`) reads the balance, then `$inc` without a filter limit. Safe
   (inside the transaction, conflicts retry) — optional: move the limit into the filter like Step 5.
 
@@ -77,6 +91,11 @@ reach the server can call them without logging in:
   count only the normal student's sale; balance report "All students" hides Test, picking Test shows it.
   Sale stock: sell a batch down to 0 → `endedAt` set; sell more than available → error with amounts; a
   cart with 2+ items of the same product works.
+- Step 4b (copy DB): sell a batch down to 0, then full revert → stock back, `endedAt` empty, balance back.
+  Partial revert of one item → only that quantity back. Revert the same sale again → error.
+- Step 4d (copy DB): partial revert refunds the line's original amount; history still shows the sale's
+  original roll/ID; SELLER login → revert gives 403. If any SELLER user has the Transactions tab and is
+  expected to revert, tell me (roles can be changed).
 - Step 5 (balance safety): test top-up, deduct, over-deduct (error), and a SELLER login (403) on the
   copy DB, then commit.
 - Create **School Seva** (roll `1000`, ID `1000`) via Add Student as SUPERUSER, if it doesn't exist in
