@@ -5,6 +5,40 @@ Open work is tracked in [PENDING.md](PENDING.md); standing engineering rules in 
 
 ---
 
+## 2026-12-17 — Step 4e (part 1 of 3): Partial revert keeps the sale; returns linked to it
+
+`src/models/Transaction.ts`, `src/app/api/transactions/[id]/revert/route.ts`.
+Decision: option A — a return is its own record linked to the sale; reports = sales − returns
+([PENDING.md](PENDING.md) Step 4e). Example: T1 = Pen 3 × ₹10 + Notebook 2 × ₹50 = ₹130.
+
+### Why
+A partial revert changed the sale to `type: 'Partial Reverted'`, which no report counts → the kept part
+(Pens, ₹30) vanished from sales, profit, top sellers and student expense.
+
+### Changes
+- Model: `originalTransactionId` (ref Transaction) on return records, with a partial index (only
+  documents that have the field).
+- Partial revert: the sale stays `type: 'Purchase'`. The `Partial Revert` record gets
+  `originalTransactionId`. Several partial reverts allowed: each line limited to quantity sold − quantity
+  already returned (sum of linked returns) — e.g. Notebook returned → returning it again gives
+  "This item was already returned (2 of 2)".
+- Full revert: unchanged (sale → `Reverted` / `Cancelled`), its `Revert` record also gets
+  `originalTransactionId`. Refused once any item was returned: "Some items of this sale were already
+  returned. Return the remaining items with a partial revert."
+- Two returns of the same sale at the same moment: the partial revert writes the sale's `updatedAt`, so
+  MongoDB sees a conflict and retries the second one with the updated "already returned" numbers.
+- Old sales already marked `Partial Reverted` stay blocked from further reverts until the one-time data
+  fix (part 3).
+
+### Effects — parts 1 and 2 belong together
+- Until part 2, reports count a partly returned sale at its **full** amount (₹130 instead of ₹30), because
+  returns aren't subtracted yet. Don't use part 1 without part 2 on the real DB.
+- Until part 3, the revert modal still offers lines that were already returned; the server refuses them
+  with the message above.
+- Verified: `tsc` clean; ESLint clean for both files.
+
+---
+
 ## 2026-12-17 — Step 4d: Revert hardening
 
 `src/app/api/transactions/[id]/revert/route.ts` (Transaction history → Revert / Partial revert).

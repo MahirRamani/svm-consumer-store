@@ -106,8 +106,8 @@ const revertTransactionHandler = async (
       const originalTransaction = await Transaction.findById(id).session(session).lean();
       if (!originalTransaction) throw new ApiError('Transaction not found', 404);
 
-      // A reverted sale is no longer 'Purchase' ('Reverted' / 'Partial Reverted'), so this also
-      // blocks a second revert (the old `reason` regex search over all transactions was redundant).
+      // Only sales can be reverted. A fully reverted sale is 'Reverted'. Partly returned sales stay
+      // 'Purchase' (Step 4e); old ones marked 'Partial Reverted' are blocked until the one-time data fix.
       if (originalTransaction.type !== 'Purchase') {
         throw new ApiError('Only Purchase transactions can be reverted', 400);
       }
@@ -122,10 +122,38 @@ const revertTransactionHandler = async (
       if (!student) throw new ApiError('Student not found', 404);
 
       const originalItems = originalTransaction.items || [];
+
+      // A sale line = product + batch (the same product can be on 2 lines from 2 batches)
+      const lineKey = (productId: unknown, stockTransactionId: unknown) =>
+        `${String(productId)}:${stockTransactionId ? String(stockTransactionId) : ''}`;
+
+      // Quantity already returned per line (earlier partial reverts linked to this sale)
+      const earlierReturns = await Transaction.find({
+        originalTransactionId: originalTransaction._id,
+        type: 'Partial Revert',
+        status: 'Completed',
+      })
+        .select('items')
+        .session(session)
+        .lean();
+      const returnedQty = new Map<string, number>();
+      for (const ret of earlierReturns) {
+        for (const item of ret.items ?? []) {
+          const key = lineKey(item.productId, item.stockTransactionId);
+          returnedQty.set(key, (returnedQty.get(key) ?? 0) + item.quantity);
+        }
+      }
+
       let revertAmount = 0;
       let revertItems: ITransactionItem[] = [];
 
       if (data.revertType === 'Full') {
+        if (earlierReturns.length > 0) {
+          throw new ApiError(
+            'Some items of this sale were already returned. Return the remaining items with a partial revert.',
+            400
+          );
+        }
         revertAmount = originalTransaction.totalAmount;
         revertItems = originalItems;
       } else {
@@ -133,9 +161,6 @@ const revertTransactionHandler = async (
           throw new ApiError('Items are required for partial revert', 400);
         }
 
-        // A sale line = product + batch (the same product can be on 2 lines from 2 batches)
-        const lineKey = (productId: unknown, stockTransactionId: unknown) =>
-          `${String(productId)}:${stockTransactionId ? String(stockTransactionId) : ''}`;
         const originalLines = new Map(
           originalItems.map((item) => [lineKey(item.productId, item.stockTransactionId), item])
         );
@@ -151,11 +176,14 @@ const revertTransactionHandler = async (
             );
           }
 
-          // Same line listed twice in one request counts together
+          // Same line listed twice in one request counts together; earlier returns count too
           const totalQty = (requestedQty.get(key) ?? 0) + item.quantity;
-          if (totalQty > originalItem.quantity) {
+          const remaining = originalItem.quantity - (returnedQty.get(key) ?? 0);
+          if (totalQty > remaining) {
             throw new ApiError(
-              `Revert quantity (${totalQty}) exceeds original quantity (${originalItem.quantity})`,
+              remaining <= 0
+                ? `This item was already returned (${originalItem.quantity} of ${originalItem.quantity})`
+                : `Revert quantity (${totalQty}) exceeds quantity not yet returned (${remaining} of ${originalItem.quantity})`,
               400
             );
           }
@@ -186,14 +214,20 @@ const revertTransactionHandler = async (
         }
       }
 
-      // Only type/status change. The sale keeps its own rollNumber / id / year (snapshot at time of
-      // sale). Filter on type 'Purchase' → two reverts at the same moment can't both succeed.
-      const newType = data.revertType === 'Full' ? 'Reverted' : 'Partial Reverted';
-      const newStatus = data.revertType === 'Full' ? 'Cancelled' : originalTransaction.status;
+      // Write to the sale. The sale keeps its own rollNumber / id / year (snapshot at time of sale).
+      // - Full: → 'Reverted' / 'Cancelled' (out of reports).
+      // - Partial: sale stays 'Purchase' (reports = sales − returns); only updatedAt is touched so two
+      //   returns at the same moment conflict and MongoDB retries the second with fresh returned qty.
+      // Filter on type 'Purchase' → a sale reverted meanwhile can't be reverted again.
+      const isFull = data.revertType === 'Full';
+      const newType = isFull ? 'Reverted' : originalTransaction.type;
+      const newStatus = isFull ? 'Cancelled' : originalTransaction.status;
       const marked = await Transaction.updateOne(
-        { _id: originalTransaction._id, type: 'Purchase' },
-        { $set: { type: newType, status: newStatus } },
-        { session }
+        { _id: originalTransaction._id, type: 'Purchase', status: { $ne: 'Cancelled' } },
+        isFull
+          ? { $set: { type: newType, status: newStatus } }
+          : { $set: { updatedAt: new Date() } },
+        { session, timestamps: false }
       );
       if (marked.matchedCount === 0) {
         throw new ApiError('Transaction has already been reverted', 409);
@@ -219,6 +253,7 @@ const revertTransactionHandler = async (
           type: data.revertType === 'Full' ? 'Revert' : 'Partial Revert',
           reason: `${data.revertType === 'Full' ? 'Full' : 'Partial'} revert of transaction ${id}: ${data.reason}`,
           performedBy: authContext.user.id,
+          originalTransactionId: originalTransaction._id,
         }],
         { session }  // create() with session needs array form
       );

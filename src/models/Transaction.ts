@@ -26,6 +26,8 @@ export interface ITransaction extends Document {
   type: "Purchase" | "Topup" | "Deduction" | "Partial Reverted" | "Partial Revert" | "Reverted" | "Revert";
   reason?: string;
   performedBy: ObjectId;
+  /** On 'Revert' / 'Partial Revert' records: the sale (Purchase) they return. */
+  originalTransactionId?: mongoose.Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -130,6 +132,12 @@ const TransactionSchema = new Schema<ITransaction>(
       ref: "User",
       required: false,
     },
+    // Return records → the sale they return (sales minus returns in reports, remaining qty per line)
+    originalTransactionId: {
+      type: Schema.Types.ObjectId,
+      ref: "Transaction",
+      required: false,
+    },
   },
   {
     timestamps: true,
@@ -147,6 +155,11 @@ TransactionSchema.index({ performedBy: 1, createdAt: -1 });
 TransactionSchema.index({ status: 1, type: 1 });
 TransactionSchema.index({ createdAt: -1 });
 TransactionSchema.index({ "items.productId": 1 });
+// Only return records have the field → partial index keeps it small
+TransactionSchema.index(
+  { originalTransactionId: 1 },
+  { partialFilterExpression: { originalTransactionId: { $exists: true } } }
+);
 
 // ============================================================================
 // MIDDLEWARE - Data Validation

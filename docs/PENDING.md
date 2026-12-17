@@ -44,7 +44,8 @@ Reports show ₹0 / 0 pens for T1; correct is ₹30 / 3 pens.
 **Decision (2026-12-17): option A** — the sale stays `Purchase`; the return is its own record linked to it;
 reports = sales − returns (₹130 − ₹100 = ₹30).
 
-Proposed details (to confirm before code):
+Details confirmed 2026-12-17. Progress: **part 1 done** (model + revert); part 2 = reports; part 3 =
+history/modal + one-time data fix.
 - `Transaction.originalTransactionId` (indexed) on `Partial Revert` records → link to the sale.
 - Partial revert: sale stays `type: 'Purchase'`. Several partial reverts allowed, each line limited to
   quantity sold − quantity already returned (sum of linked returns).
